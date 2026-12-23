@@ -152,6 +152,23 @@ index 6b816b55164565183c5564e8dd626fa68d8a741b..ae784da6299d314621275f43c90485d0
      "RequestCancellation",
      "request_auth",
      "request_cancellation",
+diff --git a/controllers/computer_controller/core/physical_input.py b/controllers/computer_controller/core/physical_input.py
+index b09837912690507dd88adac77bd0e344053f4dbe..a6890b0b0a22b9a2b70352894ec6a1584f612ecb 100644
+--- a/controllers/computer_controller/core/physical_input.py
++++ b/controllers/computer_controller/core/physical_input.py
+@@ -58,6 +58,12 @@ class PhysicalInputCancelled(PhysicalInputError):
+     """Raised when the request, disconnect, or service cancels a sequence."""
+ 
+ 
++# The categories adapters report for a sequence that stopped part way.
++INTERRUPTED_INPUT_CATEGORIES = frozenset(
++    {PhysicalInputCancelled.__name__, PhysicalInputDeadlineExceeded.__name__}
++)
++
++
+ class PhysicalInputUnavailable(PhysicalInputError):
+     """Raised when input is shutting down or unresolved cleanup blocks use."""
+ 
 diff --git a/controllers/computer_controller/main.py b/controllers/computer_controller/main.py
 index f20ac674914455b38502ad70807c4bf440c80820..cacbced23c62a5d1e3139b7f35de92c6d8e3678f 100644
 --- a/controllers/computer_controller/main.py
@@ -173,14 +190,14 @@ index f20ac674914455b38502ad70807c4bf440c80820..cacbced23c62a5d1e3139b7f35de92c6
  app.include_router(health_router)
  app.include_router(diagnostic_router)
 diff --git a/controllers/computer_controller/services/coordinator.py b/controllers/computer_controller/services/coordinator.py
-index 8773974fffbd6354cdcb639a1da2a9344d07f871..185aeeff6a83703c5e7158e10db5505179833ed4 100644
+index 8773974fffbd6354cdcb639a1da2a9344d07f871..9188b43103b051291d3454e6f13208aec3d36f10 100644
 --- a/controllers/computer_controller/services/coordinator.py
 +++ b/controllers/computer_controller/services/coordinator.py
 @@ -92,6 +92,7 @@ from computer_controller.contracts.stores import (
      StateRetentionRelease,
  )
  from computer_controller.core.identities import OpaqueIdAuthority
-+from computer_controller.core.physical_input import PhysicalInputCancelled
++from computer_controller.core.physical_input import INTERRUPTED_INPUT_CATEGORIES
  from computer_controller.core.resource_lifecycle import root_resource_key
  from computer_controller.core.resource_keys import resource_class
  from computer_controller.core.scheduler import (
@@ -190,7 +207,7 @@ index 8773974fffbd6354cdcb639a1da2a9344d07f871..185aeeff6a83703c5e7158e10db55051
                          )
 +                        if (
 +                            results
-+                            and _was_cancelled_holding_input(results[-1])
++                            and _was_interrupted_holding_input(results[-1])
 +                            and authoritative.status == CleanupStatus.COMPLETED
 +                        ):
 +                            # The adapter could not know yet; the release did.
@@ -210,15 +227,14 @@ index 8773974fffbd6354cdcb639a1da2a9344d07f871..185aeeff6a83703c5e7158e10db55051
                          final_cleanup = _combine_cleanup(
                              final_cleanup,
                              authoritative,
-@@ -2038,6 +2058,14 @@ def _combine_cleanup(first: CleanupResult, second: CleanupResult) -> CleanupResu
+@@ -2038,6 +2058,13 @@ def _combine_cleanup(first: CleanupResult, second: CleanupResult) -> CleanupResu
      return CleanupResult(**values)
  
  
-+def _was_cancelled_holding_input(result: ActionResult) -> bool:
++def _was_interrupted_holding_input(result: ActionResult) -> bool:
 +    return (
 +        result.cleanup.status == CleanupStatus.UNKNOWN
-+        and result.execution.native_error_category
-+        == PhysicalInputCancelled.__name__
++        and result.execution.native_error_category in INTERRUPTED_INPUT_CATEGORIES
 +    )
 +
 +
@@ -226,14 +242,14 @@ index 8773974fffbd6354cdcb639a1da2a9344d07f871..185aeeff6a83703c5e7158e10db55051
      return (
          execution.facts.status == DispatchStatus.DISPATCHED
 diff --git a/controllers/computer_controller/services/visual_commands.py b/controllers/computer_controller/services/visual_commands.py
-index 55a9dd41d4dcb65614e6792a5bdc6f1ce0babe73..71a534e5e134e306f099bcb0bba4f35dc613a315 100644
+index 55a9dd41d4dcb65614e6792a5bdc6f1ce0babe73..77d40362be926c7bf868b3e95b7be146e73bf923 100644
 --- a/controllers/computer_controller/services/visual_commands.py
 +++ b/controllers/computer_controller/services/visual_commands.py
 @@ -38,6 +38,7 @@ from computer_controller.contracts.outcomes import (
      ScrollUnit,
  )
  from computer_controller.contracts.scalars import Lane, MouseButton, RootId, Timestamp
-+from computer_controller.core.physical_input import PhysicalInputCancelled
++from computer_controller.core.physical_input import INTERRUPTED_INPUT_CATEGORIES
  from computer_controller.core.visual_transforms import ResolvedVisualPoint
  
  
@@ -241,7 +257,7 @@ index 55a9dd41d4dcb65614e6792a5bdc6f1ce0babe73..71a534e5e134e306f099bcb0bba4f35d
          return DispatchStatus.NOT_DISPATCHED
      if not result.call_returned or result.provider_accepted is None:
          return DispatchStatus.UNKNOWN
-+    if result.native_error_category == PhysicalInputCancelled.__name__:
++    if result.native_error_category in INTERRUPTED_INPUT_CATEGORIES:
 +        # Every event sent so far was accepted, but the action stopped early.
 +        return DispatchStatus.UNKNOWN
      if result.provider_accepted:
@@ -492,7 +508,7 @@ index 5254f188572fa422712f50e20d9ec36990a3179b..cc5dcd2393062c8329d0101e150dd70e
              "/mouse/click",
              "/mouse/moveTo",
 diff --git a/controllers/computer_controller/tests/test_http_surface.py b/controllers/computer_controller/tests/test_http_surface.py
-index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06a05d2723 100644
+index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..73539f4d5a128d8dcad0cbdcb1cd56a769a28636 100644
 --- a/controllers/computer_controller/tests/test_http_surface.py
 +++ b/controllers/computer_controller/tests/test_http_surface.py
 @@ -3,7 +3,10 @@ import hashlib
@@ -580,14 +596,14 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
  
  
  SERVICE_ROOT = Path(__file__).resolve().parents[1]
-@@ -940,6 +985,304 @@ class HttpAdmissionTests(unittest.TestCase):
+@@ -940,6 +985,367 @@ class HttpAdmissionTests(unittest.TestCase):
          self.assertEqual(response.json()["error"]["code"], "scope_required")
  
  
 +class _KeyboardMutationService:
 +    """The real coordinator, scheduler and Quartz executor on a fake backend."""
 +
-+    def __init__(self, on_post=None):
++    def __init__(self, on_post=None, valid_keys=None):
 +        with mock.patch(
 +            "computer_controller.tests.test_reconciler.ManualClock", SystemClock
 +        ):
@@ -655,7 +671,10 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
 +                request.model_copy(update={"context": context})
 +            )
 +            return result.model_copy(
-+                update={"path_name": "synthetic:synthetic-keyboard:type_text"}
++                update={
++                    "path_name": "synthetic:synthetic-keyboard:"
++                    + request.operation.value
++                }
 +            )
 +
 +        def preflight_visual(request):
@@ -683,7 +702,7 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
 +                scheduler=scheduler,
 +                identities=fixture.identities,
 +                clock=fixture.clock,
-+                visual=visual_snapshot(),
++                visual=visual_snapshot(valid_keys=valid_keys),
 +            ),
 +            scheduler=scheduler,
 +            semantic_state_store=fixture.semantic_store,
@@ -735,35 +754,42 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
 +        )
 +
 +    @staticmethod
-+    def _type(client, service, text="a" * 500):
++    def _act(client, service, action, **options):
 +        return client.post(
 +            "/actions",
 +            headers={"Authorization": "Bearer full-token"},
-+            json={
-+                "state_id": service.state_id,
-+                "actions": [
-+                    {
-+                        "action": "type_text",
-+                        "target": FOCUSED,
-+                        "text": text,
-+                        "interval_ms": 20,
-+                    }
-+                ],
-+            },
++            json={"state_id": service.state_id, "actions": [action], **options},
 +        )
 +
-+    def _assert_honest_partial_result(self, service, response):
++    def _type(self, client, service, text="a" * 500, **options):
++        return self._act(
++            client,
++            service,
++            {
++                "action": "type_text",
++                "target": FOCUSED,
++                "text": text,
++                "interval_ms": 20,
++            },
++            **options,
++        )
++
++    def _assert_honest_partial_result(
++        self,
++        service,
++        response,
++        category="PhysicalInputCancelled",
++        characters=500,
++    ):
 +        self.assertEqual(response.status_code, 200)
 +        result = response.json()["data"]["results"][0]
 +        self.assertGreater(len(service.quartz.posts), 0)
-+        self.assertLess(len(service.quartz.posts), 1_000)
++        self.assertLess(len(service.quartz.posts), 2 * characters)
 +        execution = result["execution"]
 +        self.assertFalse(result["dispatched"])
 +        self.assertEqual(execution["status"], "unknown")
 +        self.assertTrue(execution["native_call_started"])
-+        self.assertEqual(
-+            execution["native_error_category"], "PhysicalInputCancelled"
-+        )
++        self.assertEqual(execution["native_error_category"], category)
 +        self.assertLessEqual(
 +            execution["emitted_event_count"], len(service.quartz.posts)
 +        )
@@ -793,10 +819,12 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
 +
 +    def test_cancel_during_a_key_press_releases_the_held_key(self):
 +        cancelled = []
++        cancelled_at = []
 +
 +        def cancel_after_key_down(count, event):
 +            if count == 5:
 +                self.assertTrue(event["down"])
++                cancelled_at.append(time.monotonic())
 +                cancelled.append(self._cancel(client).json()["data"])
 +
 +        with TestClient(app) as client:
@@ -805,6 +833,7 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
 +            response = self._type(client, service)
 +
 +        self.assertEqual(cancelled, [{"cancelled": 1}])
++        self.assertLess(service.last_post_at - cancelled_at[0], 0.25)
 +        # The third key goes down, and only its release follows.
 +        self.assertEqual(len(service.quartz.posts), 6)
 +        result = self._assert_honest_partial_result(service, response)
@@ -827,6 +856,56 @@ index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06
 +            response = self._type(client, service)
 +
 +        result = response.json()["data"]["results"][0]
++        self.assertEqual(result["execution"]["status"], "unknown")
++        self.assertNotIn(result["cleanup"]["status"], {"completed", "not_needed"})
++        self.assertIn(
++            "cleanup_incomplete",
++            {warning["code"] for warning in response.json()["warnings"]},
++        )
++
++    def test_deadline_during_text_reports_an_honest_partial_result(self):
++        def post_slowly(count, event):
++            time.sleep(0.03)
++
++        with TestClient(app) as client:
++            service = _KeyboardMutationService(on_post=post_slowly)
++            client.app.state.mutation_service = service
++            # The text is admitted because it should take only 0.6 seconds.
++            response = self._type(client, service, "a" * 30, deadline_ms=1_000)
++        self._assert_honest_partial_result(
++            service, response, "PhysicalInputDeadlineExceeded", characters=30
++        )
++
++    def test_cancelled_hotkey_with_one_failed_release_is_not_clean(self):
++        cancelled = []
++
++        def cancel_then_fail_one_release(count, event):
++            if count == 3:  # All three keys are down.
++                self.assertTrue(event["down"])
++                cancelled.append(self._cancel(client).json()["data"])
++            elif count == 4:  # The first of the three releases.
++                self.assertFalse(event["down"])
++                raise RuntimeError("synthetic release fault")
++
++        with TestClient(app) as client:
++            service = _KeyboardMutationService(
++                on_post=cancel_then_fail_one_release,
++                valid_keys={"command", "control", "shift", "a"},
++            )
++            client.app.state.mutation_service = service
++            response = self._act(
++                client,
++                service,
++                {
++                    "action": "hotkey",
++                    "target": FOCUSED,
++                    "keys": ["command", "shift", "a"],
++                },
++            )
++
++        self.assertEqual(cancelled, [{"cancelled": 1}])
++        result = response.json()["data"]["results"][0]
++        self.assertFalse(result["dispatched"])
 +        self.assertEqual(result["execution"]["status"], "unknown")
 +        self.assertNotIn(result["cleanup"]["status"], {"completed", "not_needed"})
 +        self.assertIn(

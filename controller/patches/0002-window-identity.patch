@@ -1,8 +1,8 @@
 diff --git a/controllers/computer_controller/platforms/macos/semantic.py b/controllers/computer_controller/platforms/macos/semantic.py
-index 8c610e0615e35d6184b2aa438ece5282a2f27152..a48c3774d51c160417614a4beb857aaba547587e 100644
+index c08a203dc2e1a1c9e50c501b82d2bb7816b4badb..51e8e508afad856f4238eb00e5f0480e5979e8da 100644
 --- a/controllers/computer_controller/platforms/macos/semantic.py
 +++ b/controllers/computer_controller/platforms/macos/semantic.py
-@@ -328,15 +328,6 @@ class PyObjCMacAxBackend:
+@@ -331,15 +331,6 @@ class PyObjCMacAxBackend:
              ):
                  identities.add(f"window:{number.value}")
                  identities.add(str(number.value))
@@ -18,7 +18,7 @@ index 8c610e0615e35d6184b2aa438ece5282a2f27152..a48c3774d51c160417614a4beb857aab
              if root.native_surface_identity in identities:
                  return self._validate_root(window, deadline_ns)
          raise MacAxNativeError(
-@@ -669,13 +660,8 @@ class PyObjCMacAxBackend:
+@@ -680,13 +671,8 @@ class PyObjCMacAxBackend:
          kind = _macos_root_kind(str(native_role), str(native_subrole))
          transient = kind in {RootKind.DIALOG, RootKind.SHEET, RootKind.POPOVER}
          number = self.attribute(window, MacAxAttribute.WINDOW_NUMBER, deadline_ns)
@@ -33,10 +33,10 @@ index 8c610e0615e35d6184b2aa438ece5282a2f27152..a48c3774d51c160417614a4beb857aab
              surface_identity = self._window_identity_map().identity(
                  (application_pid, process_generation),
 diff --git a/controllers/computer_controller/tests/test_macos_semantic_provider.py b/controllers/computer_controller/tests/test_macos_semantic_provider.py
-index 63355213908a9cde1cf2405c96629fa3f9886a0a..7652c10ac59591ea229703cd95af384ec7f77638 100644
+index 6bb7f3e26a1b6f083e7137d148516509bb36c862..2f347f169ebb34c6fabbf134db278181a06c5bc4 100644
 --- a/controllers/computer_controller/tests/test_macos_semantic_provider.py
 +++ b/controllers/computer_controller/tests/test_macos_semantic_provider.py
-@@ -652,6 +652,68 @@ class MacAxSemanticProviderTests(unittest.TestCase):
+@@ -695,6 +695,68 @@ class MacAxSemanticProviderTests(unittest.TestCase):
          )
          self.assertTrue(first.native_surface_identity.startswith("window-token:"))
  

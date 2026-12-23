@@ -22,18 +22,30 @@ index 05dcaeb1391f38b0552ba293e3dcc1e2276f1cb7..6741278ea22eafeb0814c9f6d9a08aa2
              # AX may be unavailable even when screen recording works. Keep the
              # image usable, but do not authorize desktop-grounded keyboard input.
 diff --git a/controllers/computer_controller/platforms/macos/semantic.py b/controllers/computer_controller/platforms/macos/semantic.py
-index 3e0868129d3d8980547894be64313f354fd5e427..8c610e0615e35d6184b2aa438ece5282a2f27152 100644
+index 3e0868129d3d8980547894be64313f354fd5e427..c08a203dc2e1a1c9e50c501b82d2bb7816b4badb 100644
 --- a/controllers/computer_controller/platforms/macos/semantic.py
 +++ b/controllers/computer_controller/platforms/macos/semantic.py
-@@ -76,6 +76,7 @@ from computer_controller.platforms.native_window_identity import (
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import hashlib
+ import importlib
++import logging
+ import math
+ import platform
+ import secrets
+@@ -76,8 +77,11 @@ from computer_controller.platforms.native_window_identity import (
  
  
  MACOS_AX_PROVIDER = "macos_ax"
 +_APPLICATION_ENUMERATION_LIMIT_NS = 250_000_000
  MACOS_AX_LOOKS_MAX = 8
  
++logger = logging.getLogger(__name__)
++
  
-@@ -555,24 +556,29 @@ class PyObjCMacAxBackend:
+ class MacAxAttribute(str, Enum):
+     ROLE = "AXRole"
+@@ -555,24 +559,30 @@ class PyObjCMacAxBackend:
              native_application = self._ax.AXUIElementCreateApplication(
                  application_pid
              )
@@ -61,15 +73,15 @@ index 3e0868129d3d8980547894be64313f354fd5e427..8c610e0615e35d6184b2aa438ece5282
 -                    deadline_ns,
 +                    app_deadline_ns,
                  )
--            except MacAxNativeError as exc:
+             except MacAxNativeError as exc:
 -                if exc.code == AxWorkerErrorCode.DEADLINE_EXCEEDED:
 -                    raise
-+            except MacAxNativeError:
 +                self._check_deadline(deadline_ns)
++                _log_skipped_application(application_pid, exc)
                  continue
  
              app_identity = (
-@@ -600,37 +606,43 @@ class PyObjCMacAxBackend:
+@@ -600,37 +610,50 @@ class PyObjCMacAxBackend:
                  app_values["app_name"] = app_name
              if bundle_id:
                  app_values["bundle_id"] = bundle_id
@@ -112,33 +124,55 @@ index 3e0868129d3d8980547894be64313f354fd5e427..8c610e0615e35d6184b2aa438ece5282
 -                    break
 +                for index, window in enumerate(windows):
 +                    self._check_deadline(app_deadline_ns)
-+                    descriptor = self._window_descriptor(
-+                        window,
-+                        index=index,
-+                        application_pid=application_pid,
-+                        process_generation=process_generation,
-+                        app_identity=app_identity,
-+                        app_name=app_name,
-+                        bundle_id=bundle_id,
-+                        focused_window=(
-+                            focused_window.value
-+                            if application_active and focused_window.state == MacAxAttributeState.VALUE
-+                            else None
-+                        ),
-+                        deadline_ns=app_deadline_ns,
-+                    )
++                    try:
++                        descriptor = self._window_descriptor(
++                            window,
++                            index=index,
++                            application_pid=application_pid,
++                            process_generation=process_generation,
++                            app_identity=app_identity,
++                            app_name=app_name,
++                            bundle_id=bundle_id,
++                            focused_window=(
++                                focused_window.value
++                                if application_active and focused_window.state == MacAxAttributeState.VALUE
++                                else None
++                            ),
++                            deadline_ns=app_deadline_ns,
++                        )
++                    except MacAxNativeError as exc:
++                        if exc.code != AxWorkerErrorCode.ELEMENT_NOT_FOUND:
++                            raise
++                        # The window closed during the scan.
++                        continue
 +                    if descriptor.transient and not include_transient:
 +                        continue
 +                    roots.append(descriptor)
 +                    if len(roots) >= 10_000:
 +                        break
-+            except MacAxNativeError:
++            except MacAxNativeError as exc:
 +                self._check_deadline(deadline_ns)
++                _log_skipped_application(application_pid, exc)
 +                del roots[first_app_root:]
 +                continue
              if len(roots) >= 10_000:
                  break
          return tuple(roots)
+@@ -919,6 +942,14 @@ class PyObjCMacAxBackend:
+         )
+ 
+ 
++def _log_skipped_application(pid: int, exc: MacAxNativeError) -> None:
++    logger.warning(
++        "Skipped an application during enumeration: pid=%s error=%s",
++        pid,
++        exc.category,
++    )
++
++
+ @dataclass(frozen=True)
+ class _MacAxDesktopRoot:
+     applications: tuple[object, ...]
 diff --git a/controllers/computer_controller/services/http_surface.py b/controllers/computer_controller/services/http_surface.py
 index 38fb2baa5ae32150c0113e59317b5f092d3ba376..c5fc3bc0380b901f491e26c39654370b8fe69849 100644
 --- a/controllers/computer_controller/services/http_surface.py
@@ -235,7 +269,7 @@ index 3bbb4866001b443cdbb51cef265bd9292f9c42e8..0eb46f57c57330bb5feda1bcec01ce05
  class HttpAdmissionTests(unittest.TestCase):
      def test_verifier_credentials_preserve_scopes_and_reject_legacy_in_strict_mode(self):
 diff --git a/controllers/computer_controller/tests/test_macos_semantic_provider.py b/controllers/computer_controller/tests/test_macos_semantic_provider.py
-index 3f2b51adaec0dfc962bb66e66426d0659f3e2e7c..63355213908a9cde1cf2405c96629fa3f9886a0a 100644
+index 3f2b51adaec0dfc962bb66e66426d0659f3e2e7c..6bb7f3e26a1b6f083e7137d148516509bb36c862 100644
 --- a/controllers/computer_controller/tests/test_macos_semantic_provider.py
 +++ b/controllers/computer_controller/tests/test_macos_semantic_provider.py
 @@ -430,6 +430,7 @@ class MacAxSemanticProviderTests(unittest.TestCase):
@@ -246,7 +280,7 @@ index 3f2b51adaec0dfc962bb66e66426d0659f3e2e7c..63355213908a9cde1cf2405c96629fa3
          backend._require_available = mock.Mock()
          backend._check_deadline = mock.Mock()
          backend._bounded_attribute_values = mock.Mock(return_value=((window,), 1))
-@@ -480,6 +481,87 @@ class MacAxSemanticProviderTests(unittest.TestCase):
+@@ -480,6 +481,130 @@ class MacAxSemanticProviderTests(unittest.TestCase):
          no_focus = backend.enumerate_roots(pid=None, include_transient=False, deadline_ns=1_000)
          self.assertFalse(any(root.focused for root in no_focus))
  
@@ -307,16 +341,59 @@ index 3f2b51adaec0dfc962bb66e66426d0659f3e2e7c..63355213908a9cde1cf2405c96629fa3
 +                backend = self._two_application_backend(
 +                    stalled_attribute=stalled_attribute
 +                )
-+                roots = backend.enumerate_roots(
-+                    pid=None,
-+                    include_transient=True,
-+                    deadline_ns=5_000_000_000,
-+                )
++                with self.assertLogs(
++                    "computer_controller.platforms.macos.semantic", "WARNING"
++                ) as logs:
++                    roots = backend.enumerate_roots(
++                        pid=None,
++                        include_transient=True,
++                        deadline_ns=5_000_000_000,
++                    )
 +                self.assertEqual(
 +                    [root.native_surface_identity for root in roots],
 +                    ["desktop", "application:202", "window:203"],
 +                )
 +                self.assertLessEqual(backend.now_ns, 250_000_000)
++                self.assertEqual(
++                    [record.getMessage() for record in logs.records],
++                    [
++                        "Skipped an application during enumeration: "
++                        "pid=101 error=ax_deadline_exceeded"
++                    ],
++                )
++
++    def test_window_that_closes_during_enumeration_is_skipped_alone(self):
++        backend = self._two_application_backend(stalled_attribute=None)
++        answer = backend.attribute
++
++        def attribute(element, name, deadline_ns):
++            if element == ("window", 101) and name == MacAxAttribute.TITLE:
++                raise MacAxNativeError(
++                    code=AxWorkerErrorCode.ELEMENT_NOT_FOUND,
++                    category="ax_element_invalid:copy_AXTitle",
++                    message="the macOS Accessibility element is no longer valid",
++                )
++            return answer(element, name, deadline_ns)
++
++        backend.attribute = attribute
++        backend._bounded_attribute_values = lambda element, *_: (
++            (("window", element[1]), ("window", element[1] + 10)),
++            2,
++        )
++        roots = backend.enumerate_roots(
++            pid=None, include_transient=True, deadline_ns=5_000_000_000
++        )
++        self.assertEqual(
++            [root.native_surface_identity for root in roots],
++            [
++                "desktop",
++                "application:101",
++                "window:112",
++                "application:202",
++                "window:203",
++                "window:213",
++            ],
++        )
 +
 +    def test_enumeration_still_raises_when_the_overall_deadline_expires(self):
 +        for stalled_attribute in (MacAxAttribute.WINDOWS, MacAxAttribute.TITLE):
