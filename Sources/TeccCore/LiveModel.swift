@@ -32,7 +32,8 @@ public enum ModelEvent: Sendable, Equatable {
     case idle
     /// The connection dropped. Nothing is sent until `connect()` is called again.
     case disconnected
-    /// Token use, as the service's own JSON object of counts.
+    /// Token use: `{"event_type": ..., "usage": {counts}}`. The counts are for
+    /// one turn if the type is `usage_update`, and otherwise for the session so far.
     case usage(Data)
     /// A short reason on one line. The connection may still be open.
     case failed(String)
@@ -45,5 +46,6 @@ public protocol LiveModel: Sendable {
     func send(text: String) async throws
     func send(frame jpeg: Data) async throws
     func send(result: String, isError: Bool, for call: ToolCall) async throws
+    /// Takes effect at once, but may take a second to return.
     func close() async
 }

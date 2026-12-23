@@ -8,7 +8,9 @@ enum SocketEvent: Sendable { case message(Data), closed(code: Int) }
 
 /// The WebSocket underneath, so that tests can use a fake one.
 protocol LiveSocket: Sendable {
-    func send(_ text: String) async throws
+    /// Queues the text before it first suspends, so messages go out in the
+    /// order of the calls. That is why it runs on the caller's actor.
+    nonisolated(nonsending) func send(_ text: String) async throws
     /// Waits for the next message, or for the end of the connection.
     func receive() async -> SocketEvent
     func close()
@@ -27,9 +29,14 @@ struct URLSessionSocket: LiveSocket {
         task.resume()
     }
 
-    func send(_ text: String) async throws {
+    nonisolated(nonsending) func send(_ text: String) async throws {
         do {
-            try await task.send(.string(text))
+            // The async version of this call could queue the text later.
+            try await withCheckedThrowingContinuation { (sent: CheckedContinuation<Void, any Error>) in
+                task.send(.string(text)) { error in
+                    if let error { sent.resume(throwing: error) } else { sent.resume() }
+                }
+            }
         } catch {
             // A refused key shows up here. URLSession's own text does not say why.
             if let status = (task.response as? HTTPURLResponse)?.statusCode, status != 101 {
@@ -97,6 +104,7 @@ public actor GeminiLive: LiveModel, CustomReflectable {
 
     private static let url = URL(string: "wss://generativelanguage.googleapis.com/v1beta/interactions/live")!
     private static let frameInterval = Duration.seconds(1)
+    private static let cancelTimeout = Duration.seconds(1)
     private static let longestReason = 200
 
     /// For one consumer only: two would each get some of the events.
@@ -157,14 +165,35 @@ public actor GeminiLive: LiveModel, CustomReflectable {
         ])
     }
 
-    public func close() {
+    /// Takes effect at once, then waits up to a second for the service to be
+    /// told, so that it does not keep the session and its screen images.
+    public func close() async {
+        guard !isClosed else { return }
         isClosed = true
         output.finish()
-        connection?.socket.close()
-        connection = nil
-        opening?.close()
         waitingFrame = nil
         pacing?.cancel()
+        let socket = connection?.socket ?? opening
+        connection = nil
+        guard let socket else { return }
+        await cancelInteraction(on: socket)
+        socket.close()
+    }
+
+    /// Returns when the cancel is out, has failed or has taken too long.
+    private func cancelInteraction(on socket: any LiveSocket) async {
+        let (waiting, done) = AsyncStream<Void>.makeStream()
+        let timeout = Task { [clock] in
+            try? await clock.sleep(for: Self.cancelTimeout)
+            done.finish()
+        }
+        Task {
+            try? await socket.send(Self.json(["event_type": "interaction.cancel"]))
+            done.finish()
+        }
+        // In its own task, so that it also waits if the caller's task is cancelled.
+        await Task { for await _ in waiting {} }.value
+        timeout.cancel()
     }
 
     private func open(with first: [String: Any]) async throws {
@@ -176,17 +205,15 @@ public actor GeminiLive: LiveModel, CustomReflectable {
         do {
             try await socket.send(Self.json(first))
         } catch {
-            socket.close()
+            // If closed, `close()` still needs the socket and closes it itself.
             if isClosed { throw GeminiLiveError.closed }
+            socket.close()
             if case GeminiLiveError.connectionFailed(let reason) = error {
                 throw GeminiLiveError.connectionFailed(clean(reason))
             }
             throw GeminiLiveError.connectionFailed(clean(error.localizedDescription))
         }
-        guard !isClosed else {
-            socket.close()
-            throw GeminiLiveError.closed
-        }
+        guard !isClosed else { throw GeminiLiveError.closed }
         let opened = Connection(socket: socket)
         connection = opened
         Task { await listen(to: opened) }
@@ -355,15 +382,18 @@ public actor GeminiLive: LiveModel, CustomReflectable {
         }
     }
 
-    /// Several kinds of message can carry a `usage` object.
+    /// Several kinds of message can carry a `usage` object. Their type is
+    /// passed on too, because `usage_update` counts one turn and the others
+    /// count the whole session.
     private func reportUsage(in event: [String: Any]) {
+        guard let type = event["event_type"] as? String else { return }
         var usage = event["usage"] as? [String: Any]
-        if usage == nil, event["event_type"] as? String == "usage_update" {
+        if usage == nil, type == "usage_update" {
             // Google's guide names this message but not its fields.
             usage = event
             usage?["event_type"] = nil
         }
-        if let usage { output.yield(.usage(Self.data(usage))) }
+        if let usage { output.yield(.usage(Self.data(["event_type": type, "usage": usage]))) }
     }
 
     /// The status at the end of an interaction. Code 0 means that all went well.

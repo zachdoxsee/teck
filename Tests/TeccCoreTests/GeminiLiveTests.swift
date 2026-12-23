@@ -55,6 +55,7 @@ private final class ManualClock: Clock {
 
 private final class FakeSocket: LiveSocket {
     private struct State {
+        var offered: [String] = []
         var sent: [String] = []
         var sendError: TestError?
         var holdsSends = false
@@ -69,6 +70,12 @@ private final class FakeSocket: LiveSocket {
         state = Mutex(State(sendError: sendError, holdsSends: holdsSends))
     }
 
+    /// Everything handed over, in order, whether or not it went out.
+    var offeredTypes: [String] {
+        state.withLock { $0.offered }.map {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["event_type"] as? String ?? "?"
+        }
+    }
     var sentText: [String] { state.withLock { $0.sent } }
     var sent: [[String: Any]] {
         sentText.map { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) ?? [:] }
@@ -80,9 +87,13 @@ private final class FakeSocket: LiveSocket {
     var isClosed: Bool { state.withLock { $0.isClosed } }
     var heldCount: Int { state.withLock { $0.held.count } }
 
+    func holdSends() { state.withLock { $0.holdsSends = true } }
+
     func failSends(_ message: String = "broken") {
         state.withLock { $0.sendError = TestError(errorDescription: message) }
     }
+
+    func releaseFirstSend() { state.withLock { $0.held.removeFirst() }.resume() }
 
     func releaseSends() {
         let held = state.withLock { state in
@@ -96,7 +107,8 @@ private final class FakeSocket: LiveSocket {
     func serve(_ json: String) { incoming.continuation.yield(.message(Data(json.utf8))) }
     func hangUp(_ code: Int) { incoming.continuation.yield(.closed(code: code)) }
 
-    func send(_ text: String) async throws {
+    nonisolated(nonsending) func send(_ text: String) async throws {
+        state.withLock { $0.offered.append(text) }
         await withCheckedContinuation { sender in
             let goesNow = state.withLock { state in
                 if state.holdsSends { state.held.append(sender) }
@@ -171,7 +183,10 @@ struct GeminiLiveTests {
     private static let reconnect = #"{"event_type":"interaction.requires_reconnection"}"#
     private static let idle = #"{"event_type":"interaction.status_update","status":"idle"}"#
 
-    private static let usage = Data(#"{"total_tokens":12}"#.utf8)
+    /// The usage event for 12 tokens reported by a message of this type.
+    private static func usage(from type: String) -> ModelEvent {
+        .usage(Data(#"{"event_type":"\#(type)","usage":{"total_tokens":12}}"#.utf8))
+    }
 
     private let service = FakeService()
     private let clock = ManualClock()
@@ -433,22 +448,25 @@ struct GeminiLiveTests {
         #expect(await eventsNow(from: socket).count == 2)
     }
 
-    /// Whatever message carries it, the consumer gets the same JSON.
+    /// The type stays in, because some messages count one turn and others the whole session.
     @Test(arguments: [
-        #"{"event_type":"usage_update","usage":{"total_tokens":12}}"#,
-        #"{"event_type":"usage_update","total_tokens":12}"#,
-        #"{"event_type":"interaction.status_update","status":"in_progress","usage":{"total_tokens":12}}"#,
+        ("usage_update", #"{"event_type":"usage_update","usage":{"total_tokens":12}}"#),
+        ("usage_update", #"{"event_type":"usage_update","total_tokens":12}"#),
+        (
+            "interaction.status_update",
+            #"{"event_type":"interaction.status_update","status":"in_progress","usage":{"total_tokens":12}}"#
+        ),
     ])
-    func usageIsPassedOnInOneFormat(json: String) async throws {
+    func usageIsPassedOnInOneFormat(type: String, json: String) async throws {
         let socket = try await connected()
         socket.serve(json)
-        #expect(await eventsNow(from: socket) == [.usage(Self.usage)])
+        #expect(await eventsNow(from: socket) == [Self.usage(from: type)])
     }
 
     @Test func usageComesBeforeIdle() async throws {
         let socket = try await connected()
         socket.serve(#"{"event_type":"interaction.status_update","status":"idle","usage":{"total_tokens":12}}"#)
-        #expect(await nextEvent() == .usage(Self.usage))
+        #expect(await nextEvent() == Self.usage(from: "interaction.status_update"))
         #expect(await nextEvent() == .idle)
     }
 
@@ -458,7 +476,7 @@ struct GeminiLiveTests {
         socket.serve(#"{"event_type":"interaction.status_update","status":"\#(status)","usage":{"total_tokens":12}}"#)
         let events = await eventsNow(from: socket)
         #expect(events.count == 2)
-        #expect(events.first == .usage(Self.usage))
+        #expect(events.first == Self.usage(from: "interaction.status_update"))
         guard case .failed(let reason) = events.last else {
             Issue.record("Expected a failure, got \(events)")
             return
@@ -482,7 +500,7 @@ struct GeminiLiveTests {
         first.serve(#"{"event_type":"\#(type)","usage":{"total_tokens":12}}"#)
         first.serve(Self.idle)
         first.hangUp(1000)
-        #expect(await nextEvent() == .usage(Self.usage))
+        #expect(await nextEvent() == Self.usage(from: type))
         #expect(await nextEvent() == .disconnected)
         #expect(first.isClosed)
         await #expect(throws: GeminiLiveError.notConnected) {
@@ -502,7 +520,7 @@ struct GeminiLiveTests {
     func anErrorAtTheEndIsPassedOnFirst(status: String, reason: String) async throws {
         let socket = try await connected()
         socket.serve(#"{"event_type":"interaction.completed","status":\#(status),"usage":{"total_tokens":12}}"#)
-        #expect(await nextEvent() == .usage(Self.usage))
+        #expect(await nextEvent() == Self.usage(from: "interaction.completed"))
         #expect(await nextEvent() == .failed(reason))
         #expect(await nextEvent() == .disconnected)
     }
@@ -752,32 +770,169 @@ struct GeminiLiveTests {
 
     // MARK: - Closing
 
-    @Test func closeEndsTheEventsWithoutADisconnect() async throws {
+    @Test func closeCancelsTheInteractionOnce() async throws {
         let socket = try await connected()
         try await model.send(frame: Data([1]))
         try await model.send(frame: Data([2]))
         await until { clock.sleeperCount == 1 }
         await model.close()
         await model.close()
+        #expect(socket.types == ["interaction.create", "input.video.append", "interaction.cancel"])
+        #expect(socket.sent.last?.count == 1)
         #expect(socket.isClosed)
         #expect(await nextEvent() == nil)
         await until { clock.sleeperCount == 0 }
-        #expect(socket.frames.count == 1)
-        await #expect(throws: GeminiLiveError.closed) { try await model.send(text: "hi") }
+        #expect(socket.offeredTypes.count == 3)
         await #expect(throws: GeminiLiveError.closed) { try await model.connect() }
         #expect(service.sockets.count == 1)
     }
 
-    @Test func closeWhileConnectingStopsTheConnection() async throws {
+    /// The cancel hangs here, which must not hold up anything else.
+    @Test func closeTakesEffectBeforeTheCancelIsOut() async throws {
+        let socket = try await connected()
+        let call = try await receiveCall("c1", from: socket)
+        socket.holdSends()
+        let model = model
+        let closing = Task { await model.close() }
+        await until { socket.heldCount == 1 }
+        #expect(!socket.isClosed)
+        #expect(await nextEvent() == nil)
+        await model.close()
+        await #expect(throws: GeminiLiveError.closed) { try await model.connect() }
+        await #expect(throws: GeminiLiveError.closed) { try await model.send(text: "hi") }
+        await #expect(throws: GeminiLiveError.closed) { try await model.send(frame: Data([1])) }
+        await #expect(throws: GeminiLiveError.closed) {
+            try await model.send(result: "Done", isError: false, for: call)
+        }
+        #expect(socket.offeredTypes == ["interaction.create", "interaction.cancel"])
+        socket.releaseSends()
+        await closing.value
+        #expect(socket.isClosed)
+    }
+
+    @Test func aCancelThatHangsIsGivenUpAfterASecond() async throws {
+        let socket = try await connected()
+        socket.holdSends()
+        let model = model
+        let closing = Task { await model.close() }
+        await until { socket.heldCount == 1 && clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(999))
+        #expect(!socket.isClosed)
+        clock.advance(by: .milliseconds(1))
+        await closing.value
+        #expect(socket.isClosed)
+        #expect(await nextEvent() == nil)
+        socket.releaseSends()
+    }
+
+    @Test func aCancelThatFailsStillClosesAndSaysNothing() async throws {
+        let socket = try await connected()
+        socket.failSends()
+        await model.close()
+        #expect(socket.offeredTypes.last == "interaction.cancel")
+        #expect(socket.isClosed)
+        #expect(await nextEvent() == nil)
+    }
+
+    /// The stop button may cancel the task that calls `close()`.
+    @Test func aCancelledTaskStillEndsTheInteraction() async throws {
+        let socket = try await connected()
+        let model = model
+        let closing = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await model.close()
+        }
+        await closing.value
+        #expect(socket.types.last == "interaction.cancel")
+        #expect(socket.isClosed)
+    }
+
+    @Test func aFrameAlreadyOnItsWayComesBeforeTheCancel() async throws {
+        let socket = try await connected()
+        socket.holdSends()
+        let model = model
+        let sending = Task { try? await model.send(frame: Data([1])) }
+        await until { socket.heldCount == 1 }
+        let closing = Task { await model.close() }
+        await until { socket.heldCount == 2 }
+        socket.releaseSends()
+        await sending.value
+        await closing.value
+        #expect(socket.offeredTypes == ["interaction.create", "input.video.append", "interaction.cancel"])
+    }
+
+    @Test func closeWithoutAConnectionSendsNothing() async throws {
+        let socket = try await connected()
+        socket.hangUp(1006)
+        #expect(await nextEvent() == .disconnected)
+        await model.close()
+        #expect(await nextEvent() == nil)
+        #expect(socket.offeredTypes == ["interaction.create"])
+        #expect(service.sockets.count == 1)
+    }
+
+    @Test func closeWhileConnectingCancelsAfterTheCreate() async throws {
         let socket = FakeSocket(holdsSends: true)
         service.plan(socket)
         let model = model
         let connecting = Task { try await model.connect() }
         await until { socket.heldCount == 1 }
-        await model.close()
+        let closing = Task { await model.close() }
+        await until { socket.heldCount == 2 }
+        socket.releaseFirstSend()
+        await #expect(throws: GeminiLiveError.closed) { try await connecting.value }
+        // The cancel still needs it.
+        #expect(!socket.isClosed)
+        socket.releaseSends()
+        await closing.value
+        #expect(socket.types == ["interaction.create", "interaction.cancel"])
+        #expect(socket.isClosed)
+        #expect(await nextEvent() == nil)
+    }
+
+    @Test func closeWhileConnectingIsBoundedToo() async throws {
+        let socket = FakeSocket(holdsSends: true)
+        service.plan(socket)
+        let model = model
+        let connecting = Task { try await model.connect() }
+        await until { socket.heldCount == 1 }
+        let closing = Task { await model.close() }
+        await until { clock.sleeperCount == 1 }
+        clock.advance(by: .seconds(1))
+        await closing.value
         #expect(socket.isClosed)
         socket.releaseSends()
         await #expect(throws: GeminiLiveError.closed) { try await connecting.value }
+    }
+
+    /// The old connection is still open until the server closes it.
+    @Test func closeBeforeAPlannedReconnectionCancelsOnTheOldConnection() async throws {
+        let socket = try await connected()
+        socket.serve(Self.created)
+        socket.serve(Self.reconnect)
+        #expect(await eventsNow(from: socket).isEmpty)
+        await model.close()
+        #expect(socket.types == ["interaction.create", "interaction.cancel"])
+        #expect(service.sockets.count == 1)
+    }
+
+    @Test func closeDuringAPlannedReconnectionCancelsOnTheNewConnection() async throws {
+        let first = try await connected()
+        let second = FakeSocket(holdsSends: true)
+        service.plan(second)
+        first.serve(Self.created)
+        first.serve(Self.reconnect)
+        first.hangUp(1000)
+        await until { second.heldCount == 1 }
+        let model = model
+        let closing = Task { await model.close() }
+        await until { second.heldCount == 2 }
+        second.releaseSends()
+        await closing.value
+        #expect(second.offeredTypes == ["interaction.connect", "interaction.cancel"])
+        #expect(first.types == ["interaction.create"])
+        #expect(second.isClosed)
         #expect(await nextEvent() == nil)
+        #expect(service.sockets.count == 2)
     }
 }
