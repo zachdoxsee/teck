@@ -214,6 +214,31 @@ private let every: [MacAction] = [
     }
 
     /// Something may have been sent, so this must not become a refusal.
+    /// Whoever asked is gone, so an Allow that comes later must do nothing.
+    @Test(arguments: [Event.look, .approve, .willAct])
+    private func cancellingTheCallerEndsTheAction(step: Event) async {
+        let rig = Rig(screen([control("Send")]))
+        rig.during { event, count in
+            if event == step, count == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let gate = rig.gate()
+        let outcome = await Task {
+            await gate.perform(.press(ref: "1"), seen: screen([control("Send")]), modelSaysRisky: false)
+        }.value
+        #expect(outcome == .refused("The task has ended."))
+        #expect(rig.events.last == step)
+    }
+
+    @Test func theCallerLearnsWhenTheUserIsBeingAsked() async {
+        let rig = Rig(screen([control("Send")]))
+        let heard = Mutex<[String]>([])
+        rig.during { event, _ in heard.withLock { $0.append("\(event)") } }
+        _ = await rig.gate().perform(.press(ref: "1"), seen: screen([control("Send")]), modelSaysRisky: false) { isOpen in
+            heard.withLock { $0.append("asking \(isOpen)") }
+        }
+        #expect(heard.withLock { $0 } == ["look", "asking true", "approve", "asking false", "look", "willAct", "perform"])
+    }
+
     @Test func aStopDuringTheActionKeepsItsOutcome() async {
         let state = screen([control("Bold")])
         let rig = Rig(state, outcome: .unknown)

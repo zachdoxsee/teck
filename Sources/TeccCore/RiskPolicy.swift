@@ -233,7 +233,7 @@ public struct RiskPolicy: Sendable {
     ]
 
     /// Holds other controls and does nothing itself when clicked, so its name says nothing about a click.
-    private static func isContainer(_ control: Control) -> Bool {
+    static func isContainer(_ control: Control) -> Bool {
         containerRoles.contains(control.role) && !control.actions.contains("press")
     }
 
@@ -244,7 +244,7 @@ public struct RiskPolicy: Sendable {
         "layout_area", "layout_item", "radio_group", "drawer", "browser", "grid", "matte", "ruler", "unknown",
     ]
 
-    private static func isDerivedContainer(_ control: Control) -> Bool {
+    static func isDerivedContainer(_ control: Control) -> Bool {
         derivedContainerRoles.contains(control.role) && !control.actions.contains("press")
     }
 

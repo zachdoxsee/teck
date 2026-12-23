@@ -19,6 +19,10 @@ private final class Recorder: Sendable {
 struct StopLatchTests {
     // MARK: - Latch
 
+    private func all(_ stops: AsyncStream<StopReason>) async -> [StopReason] {
+        await stops.reduce(into: []) { $0.append($1) }
+    }
+
     @Test func newLatchIsNotStopped() {
         let recorder = Recorder()
         #expect(!recorder.makeLatch().isStopped)
@@ -57,6 +61,33 @@ struct StopLatchTests {
         #expect(latch.stopCount == 1)
         latch.stop(.button)
         #expect(latch.stopCount == 2)
+    }
+
+    @Test func aListenerLearnsTheNextStopAndNoLaterOne() async {
+        let latch = Recorder().makeLatch()
+        let (one, other) = (latch.nextStop(), latch.nextStop())
+        latch.stop(.mouseMoved)
+        latch.resumeByUser()
+        latch.stop(.button)
+        #expect(await all(one) == [.mouseMoved])
+        #expect(await all(other) == [.mouseMoved])
+    }
+
+    @Test func aListenerLearnsAStopThatCameBeforeIt() async {
+        let latch = Recorder().makeLatch()
+        latch.stop(.doubleEscape)
+        latch.stop(.button)
+        #expect(await all(latch.nextStop()) == [.doubleEscape])
+        latch.resumeByUser()
+        let next = latch.nextStop()
+        latch.stop(.button)
+        #expect(await all(next) == [.button])
+    }
+
+    @Test func aListenerThatIsDroppedIsForgotten() {
+        let latch = Recorder().makeLatch()
+        do { _ = latch.nextStop() }
+        #expect(latch.listenerCount == 0)
     }
 
     @Test func stopsFromManyThreadsRunOnStopOnce() {

@@ -57,7 +57,15 @@ public actor ActionGate {
     ///
     /// `.refused` means that nothing was sent, `.unknown` that something may
     /// have been. One action at a time: another one is refused meanwhile.
+    /// Cancelling the caller's task refuses it, unless it has already been sent.
     public func perform(_ action: MacAction, seen: ScreenState, modelSaysRisky: Bool) async -> ActionOutcome {
+        await perform(action, seen: seen, modelSaysRisky: modelSaysRisky) { _ in }
+    }
+
+    /// `asking` gets true before the user is asked and false once they answered.
+    func perform(
+        _ action: MacAction, seen: ScreenState, modelSaysRisky: Bool, asking: @Sendable (Bool) async -> Void
+    ) async -> ActionOutcome {
         guard !isBusy else { return .refused("Another action has not ended yet.") }
         isBusy = true
         defer { isBusy = false }
@@ -66,6 +74,7 @@ public actor ActionGate {
         let stops = latch.stopCount
         func checkStop() throws(Refusal) {
             if latch.isStopped || latch.stopCount != stops { throw Refusal(message: "The user stopped Tecc.") }
+            if Task.isCancelled { throw Refusal(message: "The task has ended.") }
         }
 
         var step: Step
@@ -76,8 +85,10 @@ public actor ActionGate {
             step = try await prepare(action, seen: seen, modelSaysRisky: modelSaysRisky)
 
             if let question = step.question {
+                await asking(true)
                 try checkStop()
                 let allowed = await prompts.approve(question)
+                await asking(false)
                 try checkStop()
                 guard allowed else { throw Refusal(message: "You said no") }
 
@@ -299,15 +310,18 @@ enum ApprovalText {
         return (lines + last).joined(separator: "\n")
     }
 
-    private static let longestName = 80
-    /// One character can be made of any number of code points.
-    private static let mostCodePoints = 160
+    static let longestName = 80
     /// More than this many on one letter could cover the lines around it.
     private static let mostMarks = 4
 
     /// A name from the screen on one line, in quotes, without anything that is
     /// not drawn. Nil when nothing is left.
-    static func quoted(_ name: String) -> String? {
+    static func quoted(_ name: String, limit: Int = longestName) -> String? {
+        cleaned(name, limit: limit).map { "“\($0)”" }
+    }
+
+    /// The same without the quotes around it.
+    static func cleaned(_ name: String, limit: Int) -> String? {
         var result = String.UnicodeScalarView()
         var needsSpace = false
         var marks = 0
@@ -333,8 +347,10 @@ enum ApprovalText {
         }
         guard !result.isEmpty else { return nil }
         let text = String(result)
-        guard text.count > longestName || result.count > mostCodePoints else { return "“\(text)”" }
-        return "“\(String(result.prefix(mostCodePoints - 1)).prefix(longestName - 1))…”"
+        // One character can be made of any number of code points.
+        let mostCodePoints = 2 * limit
+        guard text.count > limit || result.count > mostCodePoints else { return text }
+        return "\(String(result.prefix(mostCodePoints - 1)).prefix(limit - 1))…"
     }
 
     /// All of the text, with a mark for each character that is not drawn.

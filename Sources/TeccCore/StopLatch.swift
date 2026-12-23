@@ -5,7 +5,14 @@ public enum StopReason: Sendable, Equatable { case mouseMoved, doubleEscape, but
 
 /// The single stopped/running state. Safe to use from any thread.
 public final class StopLatch: Sendable {
-    private let state = Mutex((isStopped: false, stops: 0))
+    private struct State {
+        /// Nil while running.
+        var reason: StopReason?
+        var stops = 0
+        var listeners: [UUID: AsyncStream<StopReason>.Continuation] = [:]
+    }
+
+    private let state = Mutex(State())
     private let onStop: @Sendable (StopReason) -> Void
 
     /// `onStop` runs on the thread that called `stop(_:)`, which for human
@@ -16,7 +23,7 @@ public final class StopLatch: Sendable {
         self.onStop = onStop
     }
 
-    public var isStopped: Bool { state.withLock { $0.isStopped } }
+    public var isStopped: Bool { state.withLock { $0.reason != nil } }
 
     /// How often running changed to stopped. Shows a stop that was already
     /// followed by `resumeByUser()`.
@@ -24,18 +31,44 @@ public final class StopLatch: Sendable {
 
     /// Only the call that changes running to stopped runs `onStop`.
     public func stop(_ reason: StopReason) {
-        let first = state.withLock { state in
-            if state.isStopped { return false }
-            state.isStopped = true
+        let listeners = state.withLock { state -> [AsyncStream<StopReason>.Continuation]? in
+            if state.reason != nil { return nil }
+            state.reason = reason
             state.stops += 1
-            return true
+            defer { state.listeners = [:] }
+            return Array(state.listeners.values)
         }
+        guard let listeners else { return }
         // Outside the lock, so that onStop may use the latch.
-        if first { onStop(reason) }
+        onStop(reason)
+        for listener in listeners {
+            listener.yield(reason)
+            listener.finish()
+        }
     }
 
+    /// The reason of the next stop, or of the present one if already stopped.
+    /// Listening begins with this call, and `resumeByUser()` does not take back
+    /// a stop that came after it.
+    func nextStop() -> AsyncStream<StopReason> {
+        let (stream, listener) = AsyncStream.makeStream(of: StopReason.self)
+        let id = UUID()
+        listener.onTermination = { [weak self] _ in self?.state.withLock { $0.listeners[id] = nil } }
+        let reason = state.withLock { state in
+            if state.reason == nil { state.listeners[id] = listener }
+            return state.reason
+        }
+        if let reason {
+            listener.yield(reason)
+            listener.finish()
+        }
+        return stream
+    }
+
+    var listenerCount: Int { state.withLock { $0.listeners.count } }
+
     public func resumeByUser() {
-        state.withLock { $0.isStopped = false }
+        state.withLock { $0.reason = nil }
     }
 }
 

@@ -161,7 +161,8 @@ public final class NOCAClient: MacControl {
         return (seen, dialog)
     }
 
-    private static let unclearFront = Failure(code: nil, message: "It is not clear which window is in front.")
+    /// Also when two windows each have a sheet, and neither has the focus.
+    static let unclearFront = Failure(code: nil, message: "It is not clear which window is in front.")
 
     /// The only window with a sheet or popover. It is not certain when another
     /// one could be in a part that was not read.
