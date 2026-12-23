@@ -99,7 +99,7 @@ If the child fails and Zach chooses Swift control, replace Tasks 3 and 4 with an
 
 ### Task 3: Patched NOCA controller
 
-**Files:** Create `controller/setup.sh`, `controller/patches/0001-skip-stalled-apps.patch`, `0002-window-identity.patch`, `0003-cancel-route.patch`. Patched files, under NOCA's `controllers/computer_controller/`: `services/http_surface.py`, `platforms/macos/semantic.py`, `platforms/macos/native.py`, `api/context.py`, `api/action_routes.py`. Each patch includes its tests in NOCA's `tests/`.
+**Files:** Create `controller/setup.sh`, `controller/patches/0001-skip-stalled-apps.patch`, `0002-window-identity.patch`, `0003-cancel-route.patch`, `0004-text-area-role.patch`. Patched files, under NOCA's `controllers/computer_controller/`: `services/http_surface.py`, `platforms/macos/semantic.py`, `platforms/macos/native.py`, `api/context.py`, `api/action_routes.py`. Each patch includes its tests in NOCA's `tests/`.
 
 **Interfaces:** Produces `POST /actions/cancel` returning `{"ok": true, "data": {"cancelled": <count>}}`, and a Python environment at `controller/venv`.
 
@@ -110,8 +110,9 @@ If the child fails and Zach chooses Swift control, replace Tasks 3 and 4 with an
 - [ ] **Step 5:** Implement 0002. In `_window_descriptor`, drop the `identifier:` branch so the fallback is `_window_identity_map().identity(...)`. Update the matching identity check near line 338.
 - [ ] **Step 6: Failing tests for 0003:** start a `type_text` of 500 characters at `interval_ms: 20` against the fake backend, post `/actions/cancel`, and assert `cancelled == 1`, typing ends within 250 ms, `cleanup.status` is `completed` or `not_needed`, and no key is held. A cancel with nothing running returns `0`. A cancel from another credential leaves the action running.
 - [ ] **Step 7:** Implement 0003. `app.state.active_cancellations` is a lock-guarded map from principal hash to a set of `RequestCancellation`. `_submit` registers on entry and removes in `finally`. The route requires an action scope and calls `cancel()` on that principal's entries.
-- [ ] **Step 8:** Install the test packages (`pytest httpx hypothesis jsonschema openapi-spec-validator`) and run the whole computer-controller suite in four parallel groups. Expected: the unpatched baseline of 860 passed and 1 skipped, plus the new tests, no failures.
-- [ ] **Step 9:** Commit `controller/setup.sh` and `controller/patches`: `git commit -m "Add pinned NOCA controller with patches"`.
+- [ ] **Step 8: Failing test, then implement 0004:** in `test_macos_semantic_provider.py`, `AXTextArea` reports role `textarea`, while `AXTextField` and `AXSecureTextField` still report `textbox`. Change only the `_ROLE_MAP` entry in `platforms/macos/semantic.py`. The approval rules use this to let Return add a line in a note.
+- [ ] **Step 9:** Install the test packages (`pytest httpx hypothesis jsonschema openapi-spec-validator`) and run the whole computer-controller suite in four parallel groups. Expected: the unpatched baseline of 860 passed and 1 skipped, plus the new tests, no failures.
+- [ ] **Step 10:** Commit `controller/setup.sh` and `controller/patches`: `git commit -m "Add pinned NOCA controller with patches"`.
 
 ### Task 4: Mac control through NOCA
 
