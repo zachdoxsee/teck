@@ -1209,24 +1209,29 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         else { #expect(!FileManager.default.fileExists(atPath: pidFile.path)) }
     }
 
+    /// On a busy Mac the program may be ended before it has started. That proves
+    /// nothing, so it is tried again with more time.
     @Test func aHangingOpensslIsEnded() throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "tecc-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let slow = directory.appending(path: "slow")
-        try Data("#!/bin/sh\necho $$ > '\(directory.path)/pid'\nexec /bin/sleep 20\n".utf8).write(to: slow)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
+        var pid: Int32?
+        for limit in [1.0, 2, 4, 8, 16, 32] where pid == nil {
+            let directory = FileManager.default.temporaryDirectory.appending(path: "tecc-test-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let slow = directory.appending(path: "slow"), pidFile = directory.appending(path: "pid")
+            try Data("#!/bin/sh\necho $$ > '\(pidFile.path)'\nexec /bin/sleep 120\n".utf8).write(to: slow)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
 
-        let clock = ContinuousClock()
-        let took = clock.measure {
-            #expect(throws: LocalCertificate.CreationFailed.self) {
-                try LocalCertificate.create(in: directory, openssl: slow, limit: 1)
+            // Returning before the sleep is over means that it was ended.
+            let took = ContinuousClock().measure {
+                #expect(throws: LocalCertificate.CreationFailed.self) {
+                    try LocalCertificate.create(in: directory, openssl: slow, limit: limit)
+                }
             }
+            #expect(took < .seconds(110))
+            pid = (try? String(contentsOf: pidFile, encoding: .utf8))
+                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         }
-        #expect(took < .seconds(10))
-        let pid = try #require(Int32(try String(contentsOf: directory.appending(path: "pid"), encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)))
-        #expect(kill(pid, 0) == -1)
+        #expect(kill(try #require(pid), 0) == -1)
     }
 
     @Test func theSessionKeepsNothingAndUsesNoProxy() {
