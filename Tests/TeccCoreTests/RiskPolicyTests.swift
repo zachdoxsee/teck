@@ -276,7 +276,7 @@ func outlookFollowsTheMailRules(action: MacAction) {
 // MARK: - More risky names
 
 @Test(arguments: ["Buy", "Purchase", "Submit", "Confirm", "Checkout", "Check out", "Order now", "Complete order",
-                  "Erase", "Remove", "Overwrite", "Transfer", "Submit form", "Remove item"])
+                  "Erase", "Remove", "Overwrite", "Transfer", "Submit form", "Remove item", "Move to Trash"])
 func pressingMoreRiskyNamesAsks(name: String) {
     #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
 }

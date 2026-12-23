@@ -132,7 +132,7 @@ public struct RiskPolicy: Sendable {
     private static let riskyNames = [
         "send", "post", "publish", "buy", "buy now", "purchase", "place order", "order now", "complete order",
         "checkout", "check out", "pay", "transfer", "submit", "confirm", "delete", "remove", "erase",
-        "empty trash", "replace", "overwrite",
+        "empty trash", "move to trash", "replace", "overwrite",
     ].map { words($0) }
 
     private static func words(_ text: String) -> [Substring] {
