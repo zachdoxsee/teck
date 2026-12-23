@@ -371,17 +371,42 @@ struct GeminiLiveTests {
         #expect(await nextEvent() == .toolCall(expected))
     }
 
-    @Test func missingArgumentsAreAnEmptyObject() async throws {
+    @Test(arguments: [
+        #"{"event_type":"function_call","call_id":"c1","name":"look"}"#,
+        #"{"event_type":"function_call","call_id":"c1","name":"look","arguments":null}"#,
+    ])
+    func missingArgumentsAreAnEmptyObject(json: String) async throws {
         let socket = try await connected()
-        socket.serve(#"{"event_type":"function_call","call_id":"c1","name":"look"}"#)
+        socket.serve(json)
         #expect(await nextEvent() == .toolCall(ToolCall(id: "c1", name: "look", arguments: Data("{}".utf8))))
     }
 
+    /// -1e999 is read as minus infinity, which cannot be written as JSON.
     @Test(arguments: [
-        #"{"event_type":"function_call","call_id":"c1","name":"press","arguments":[1]}"#,
-        #"{"event_type":"function_call","call_id":"c1","name":"press","arguments":7}"#,
-        #"{"event_type":"function_call","call_id":"c1","name":"press","arguments":"{\"control\":"}"#,
-        #"{"event_type":"function_call","call_id":"c1","name":"press","arguments":"[1]"}"#,
+        "[1]", "7", #""{\"control\":""#, #""[1]""#, #"{"control":-1e999}"#, #"{"a":[{"b":-1e999}]}"#,
+        #""{\"control\":-1e999}""#,
+    ])
+    func unreadableArgumentsFailAndAreAnswered(arguments: String) async throws {
+        let socket = try await connected()
+        socket.serve(Self.call("c1", "press", arguments: arguments))
+        socket.serve(Self.call("c1", "press", arguments: arguments))
+        let events = await eventsNow(from: socket)
+        #expect(events.count == 1)
+        guard case .failed(let reason) = events.first else {
+            Issue.record("Expected a failure, got \(events)")
+            return
+        }
+        #expect(!reason.isEmpty && !reason.contains("\n") && reason.count <= 200)
+        await until { socket.sent.count == 2 }
+        let answer = try #require(socket.sent.last)
+        #expect(answer["event_type"] as? String == "function_result")
+        #expect(answer["call_id"] as? String == "c1")
+        #expect(answer["name"] as? String == "press")
+        #expect(answer["is_error"] as? Bool == true)
+        #expect((answer["result"] as? String)?.isEmpty == false)
+    }
+
+    @Test(arguments: [
         #"{"event_type":"function_call","name":"press","arguments":{}}"#,
         #"{"event_type":"function_call","call_id":"","name":"press","arguments":{}}"#,
         #"{"event_type":"function_call","call_id":"c1","arguments":{}}"#,
@@ -461,6 +486,16 @@ struct GeminiLiveTests {
         let socket = try await connected()
         socket.serve(json)
         #expect(await eventsNow(from: socket) == [Self.usage(from: type)])
+    }
+
+    @Test(arguments: [
+        #"{"event_type":"usage_update","usage":{"total_tokens":-1e999}}"#,
+        #"{"event_type":"usage_update","total_tokens":-1e999}"#,
+    ])
+    func usageThatIsNotJSONIsSkipped(json: String) async throws {
+        let socket = try await connected()
+        socket.serve(json)
+        #expect(await eventsNow(from: socket).isEmpty)
     }
 
     @Test func usageComesBeforeIdle() async throws {
@@ -703,12 +738,45 @@ struct GeminiLiveTests {
         #expect(service.sockets.count == 1)
     }
 
+    /// Their results could not be sent on the new connection.
+    @Test func undeliveredCallsAreDroppedOnReconnection() async throws {
+        let first = try await connected()
+        first.serve(Self.created)
+        first.serve(Self.call("c1"))
+        first.serve(#"{"event_type":"output.transcript.delta","source":"model","text":"Hi"}"#)
+        first.serve(Self.call("c2"))
+        first.serve(Self.reconnect)
+        first.hangUp(1000)
+        await until { service.sockets.last?.types == ["interaction.connect"] }
+        let second = try service.socket(1)
+        #expect(await eventsNow(from: second) == [.text("Hi")])
+        // Nobody acted on it, so it counts as new if the service repeats it.
+        let call = try await receiveCall("c1", from: second)
+        try await model.send(result: "Done", isError: false, for: call)
+        #expect(second.types.last == "function_result")
+    }
+
+    @Test(arguments: [nil, "interaction.completed", "interaction.cancelled"])
+    func undeliveredCallsAreDroppedWhenTheConnectionEnds(type: String?) async throws {
+        let socket = try await connected()
+        socket.serve(Self.call("c1"))
+        socket.serve(#"{"event_type":"output.transcript.delta","source":"model","text":"Hi"}"#)
+        socket.serve(Self.call("c2"))
+        if let type { socket.serve(#"{"event_type":"\#(type)"}"#) } else { socket.hangUp(1006) }
+        await until { socket.isClosed }
+        #expect(await nextEvent() == .text("Hi"))
+        #expect(await nextEvent() == .disconnected)
+        let next = try await connected()
+        #expect(await eventsNow(from: next).isEmpty)
+    }
+
     @Test func aFailedReconnectionDisconnects() async throws {
         let first = try await connected()
         first.serve(Self.created)
         first.serve(Self.reconnect)
-        service.plan(FakeSocket(sendError: TestError(errorDescription: "no network")))
+        service.plan(FakeSocket(sendError: TestError(errorDescription: "no\nnetwork \(Self.key)")))
         first.hangUp(1000)
+        #expect(await nextEvent() == .failed("Could not connect to the model: no network [key]"))
         #expect(await nextEvent() == .disconnected)
         await #expect(throws: GeminiLiveError.notConnected) { try await model.send(text: "hi") }
         let last = try await connected()
@@ -797,7 +865,6 @@ struct GeminiLiveTests {
         await until { socket.heldCount == 1 }
         #expect(!socket.isClosed)
         #expect(await nextEvent() == nil)
-        await model.close()
         await #expect(throws: GeminiLiveError.closed) { try await model.connect() }
         await #expect(throws: GeminiLiveError.closed) { try await model.send(text: "hi") }
         await #expect(throws: GeminiLiveError.closed) { try await model.send(frame: Data([1])) }
@@ -810,6 +877,48 @@ struct GeminiLiveTests {
         #expect(socket.isClosed)
     }
 
+    @Test func undeliveredEventsAreDroppedOnClose() async throws {
+        let socket = try await connected()
+        socket.serve(Self.call("c1"))
+        socket.serve(Self.call("c2"))
+        // Its answer shows that the calls before it have been read.
+        socket.serve(Self.call("c3", arguments: "7"))
+        await until { socket.types.last == "function_result" }
+        await model.close()
+        #expect(await nextEvent() == nil)
+        #expect(await nextEvent() == nil)
+    }
+
+    @Test func closeEndsAWaitForTheNextEvent() async throws {
+        _ = try await connected()
+        let model = model
+        let waiting = Task {
+            for await event in model.events { return event as ModelEvent? }
+            return nil
+        }
+        for _ in 0..<100 { await Task.yield() }
+        await model.close()
+        #expect(await waiting.value == nil)
+    }
+
+    @Test func aSecondCloseWaitsForTheFirst() async throws {
+        let socket = try await connected()
+        socket.holdSends()
+        let model = model
+        let first = Task { await model.close() }
+        await until { socket.heldCount == 1 }
+        let second = Task {
+            await model.close()
+            return socket.isClosed
+        }
+        // Time for it to return too early.
+        for _ in 0..<100 { await Task.yield() }
+        socket.releaseSends()
+        #expect(await second.value)
+        await first.value
+        #expect(socket.types == ["interaction.create", "interaction.cancel"])
+    }
+
     @Test func aCancelThatHangsIsGivenUpAfterASecond() async throws {
         let socket = try await connected()
         socket.holdSends()
@@ -817,6 +926,7 @@ struct GeminiLiveTests {
         let closing = Task { await model.close() }
         await until { socket.heldCount == 1 && clock.sleeperCount == 1 }
         clock.advance(by: .milliseconds(999))
+        #expect(clock.sleeperCount == 1)
         #expect(!socket.isClosed)
         clock.advance(by: .milliseconds(1))
         await closing.value

@@ -30,7 +30,8 @@ public enum ModelEvent: Sendable, Equatable {
     case toolCall(ToolCall)
     /// The model has finished its turn.
     case idle
-    /// The connection dropped. Nothing is sent until `connect()` is called again.
+    /// The connection dropped, along with any tool calls not yet delivered.
+    /// Nothing is sent until `connect()` is called again.
     case disconnected
     /// Token use: `{"event_type": ..., "usage": {counts}}`. The counts are for
     /// one turn if the type is `usage_update`, and otherwise for the session so far.
@@ -40,12 +41,12 @@ public enum ModelEvent: Sendable, Equatable {
 }
 
 public protocol LiveModel: Sendable {
-    /// For one consumer only. Ends after `close()`.
+    /// For one consumer only. Ends at `close()`, without the events not yet delivered.
     var events: AsyncStream<ModelEvent> { get }
     func connect() async throws
     func send(text: String) async throws
     func send(frame jpeg: Data) async throws
     func send(result: String, isError: Bool, for call: ToolCall) async throws
-    /// Takes effect at once, but may take a second to return.
+    /// Ends `events` and stops all sending at once, but may take a second to return.
     func close() async
 }
