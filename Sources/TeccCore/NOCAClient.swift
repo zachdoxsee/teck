@@ -41,6 +41,8 @@ public final class NOCAClient: MacControl {
     private let session: URLSession
     private let guardian: Guard
     private let cancelLimit: Duration
+    /// For all of `look()`. The controller forgets a look after 30 seconds.
+    private let lookLimit: Duration
     private let state = Mutex(State())
 
     /// `trustedCertificate` is the DER form of the only certificate accepted.
@@ -49,15 +51,19 @@ public final class NOCAClient: MacControl {
     ) {
         self.init(
             baseURL: baseURL, token: token, trustedCertificate: trustedCertificate,
-            session: session, cancelLimit: .seconds(5)
+            session: session, cancelLimit: .seconds(5), lookLimit: .seconds(15)
         )
     }
 
-    init(baseURL: URL, token: String, trustedCertificate: Data, session: URLSession, cancelLimit: Duration) {
+    init(
+        baseURL: URL, token: String, trustedCertificate: Data, session: URLSession,
+        cancelLimit: Duration, lookLimit: Duration
+    ) {
         self.baseURL = baseURL
         self.token = token
         self.session = session
         self.cancelLimit = cancelLimit
+        self.lookLimit = lookLimit
         guardian = Guard(pinned: trustedCertificate)
     }
 
@@ -83,10 +89,23 @@ public final class NOCAClient: MacControl {
 
     public func look() async throws -> ScreenState {
         let generation = state.withLock { $0.generation }
+        let end = ContinuousClock.now + lookLimit
+        return try await withThrowingTaskGroup(of: ScreenState.self) { group in
+            group.addTask { try await self.look(generation: generation, until: end) }
+            group.addTask {
+                try await Task.sleep(until: end)
+                throw Failure(code: nil, message: "Looking at the screen took too long.")
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    private func look(generation: Int, until end: ContinuousClock.Instant) async throws -> ScreenState {
         let list: RootList = try await get(
-            "/accessibility/roots", ["include_transient": "true", "limit": "500"], timeout: 15
+            "/accessibility/roots", ["include_transient": "true", "limit": "500"], timeout: Self.seconds(until: end)
         )
-        let (seen, dialog) = try await front(in: list)
+        let (seen, dialog) = try await front(in: list, until: end)
         let window = seen.window
 
         // A shortened list could lack another window in the same place.
@@ -112,43 +131,110 @@ public final class NOCAClient: MacControl {
     /// The controller's own "active window" leaves dialogs out. macOS lists a
     /// sheet, and most popovers, not as a window but among the controls of the
     /// window it belongs to. While one has the keyboard, no window is focused.
-    private func front(in list: RootList) async throws -> (Seen, dialog: Node?) {
+    private func front(in list: RootList, until end: ContinuousClock.Instant) async throws -> (Seen, dialog: Node?) {
         let kinds: Set = ["window", "dialog", "sheet", "popover"]
         let readable = list.roots.filter { $0.capabilities.contains("semantic_observe") }
         let windows = readable.filter { kinds.contains($0.kind) }
 
         if let window = windows.first(where: { $0.focused || $0.active }) {
-            let seen = try await see(window)
-            let sheets = Self.innermost("sheet", in: seen.nodes)
-            guard sheets.count <= 1 else { throw Self.unclearFront }
-            return (seen, sheets.first)
+            let seen = try await see(window, until: end)
+            // The window itself still works while a popover is open on it.
+            guard seen.nodes.contains(where: { $0.role == "sheet" }) else { return (seen, nil) }
+            let dialogs = Self.dialogs(in: seen.nodes)
+            guard dialogs.count == 1 else { throw Self.unclearFront }
+            return (seen, dialogs[0])
         }
 
         guard !list.truncated, let app = readable.first(where: { $0.kind == "application" && $0.active })
         else { throw Self.unclearFront }
-        var all: [Seen] = []
-        for window in windows where window.pid == app.pid { all.append(try await see(window)) }
-        for role in ["sheet", "popover"] {
-            let found = all.flatMap { seen in Self.innermost(role, in: seen.nodes).map { (seen, $0) } }
-            // With two, there is no telling which one has the keyboard.
-            guard found.count <= 1 else { break }
-            if case (var seen, let dialog)? = found.first {
-                // Another one could be in a part that was not read.
-                seen.isComplete = all.allSatisfy(\.isComplete)
-                return (seen, dialog)
-            }
+        let (window, isCertain) = try await windowWithDialog(
+            among: windows.filter { $0.pid == app.pid }, until: .now + (end - .now) / 2
+        )
+        // Last, because the controller keeps only its 8 latest looks.
+        var seen = try await see(window, until: end)
+        let dialogs = Self.dialogs(in: seen.nodes)
+        guard dialogs.count <= 1 else { throw Self.unclearFront }
+        guard let dialog = dialogs.first else {
+            throw Failure(code: nil, message: "The window changed during the look.")
         }
-        throw Self.unclearFront
+        seen.isComplete = seen.isComplete && isCertain
+        return (seen, dialog)
     }
 
     private static let unclearFront = Failure(code: nil, message: "It is not clear which window is in front.")
 
+    /// The only window with a sheet or popover. It is not certain when another
+    /// one could be in a part that was not read.
+    private func windowWithDialog(
+        among windows: [Root], until end: ContinuousClock.Instant
+    ) async throws -> (Root, isCertain: Bool) {
+        // The list does not say which windows are minimised, but one control,
+        // the window itself, does.
+        var open: [Root] = []
+        for window in windows {
+            let share = min(Self.seconds(until: end) / Double(windows.count), 0.5)
+            let top = try await search(window, maxNodes: 1, for: share)
+            if top?.isMinimized != true { open.append(window) }
+        }
+        guard open.count > 1 else {
+            guard let window = open.first else { throw Self.unclearFront }
+            return (window, true)
+        }
+
+        var found: [Root] = []
+        var isCertain = true
+        for (index, window) in open.enumerated() {
+            // Equal shares, so that one slow window does not use up all the time.
+            let share = Self.seconds(until: end) / Double(open.count - index)
+            guard let answer = try await search(window, maxNodes: Self.maximumNodes, for: share) else {
+                isCertain = false
+                continue
+            }
+            found += Self.dialogs(in: answer.outline).map { _ in window }
+            isCertain = isCertain && answer.isComplete
+        }
+        // With two, there is no telling which one has the keyboard.
+        guard found.count == 1 else { throw Self.unclearFront }
+        return (found[0], isCertain)
+    }
+
+    /// Looks for sheets and popovers without having the controller keep the
+    /// look. Nil when it could not read the window, or `seconds` is too short.
+    private func search(_ window: Root, maxNodes: Int, for seconds: Double) async throws -> SearchData.Export? {
+        guard seconds >= Self.shortestRead else { return nil }
+        do {
+            let answer: SearchData = try await post("/accessibility/snapshot", [
+                "scope": ["type": "root", "root_id": window.rootID], "view": "actionable", "retain": false,
+                "roles": SearchData.roles, "max_nodes": maxNodes, "max_depth": Self.maximumDepth,
+                "deadline_ms": Self.milliseconds(seconds),
+            ], timeout: seconds + 1)
+            return answer.export
+        } catch is Failure {
+            return nil
+        }
+    }
+
+    private static let dialogRoles = ["sheet", "popover"]
+    /// The controller's own limits.
+    private static let maximumNodes = 5000, maximumDepth = 100, shortestRead = 0.1, longestRead = 10.0
+
+    private static func seconds(until end: ContinuousClock.Instant) -> Double {
+        max((end - .now) / .seconds(1), 0.001)
+    }
+
+    private static func milliseconds(_ seconds: Double) -> Int {
+        Int(min(max(seconds, shortestRead), longestRead) * 1000)
+    }
+
     /// Reads all controls of a window, up to the controller's own limits.
-    private func see(_ window: Root) async throws -> Seen {
+    private func see(_ window: Root, until end: ContinuousClock.Instant) async throws -> Seen {
+        let left = Self.seconds(until: end)
         let snapshot: SnapshotData = try await post("/accessibility/snapshot", [
             "scope": ["type": "root", "root_id": window.rootID], "view": "actionable", "retain": true,
-            "max_nodes": 5000, "max_depth": 100, "name_limit": 4096,
-        ], timeout: 15)
+            "max_nodes": Self.maximumNodes, "max_depth": Self.maximumDepth, "name_limit": 4096,
+            // Some time stays for the pages below.
+            "deadline_ms": Self.milliseconds(left * 0.8),
+        ], timeout: left)
         let state = snapshot.state
         var nodes = state.outline
         // The answer shows at most 200 controls, which does not count as
@@ -161,10 +247,12 @@ public final class NOCAClient: MacControl {
                 var cursor: String?
                 repeat {
                     var body: [String: Any] = [
-                        "state_id": state.header.stateID, "ref": top.ref, "depth": 100, "max_nodes": 200,
+                        "state_id": state.header.stateID, "ref": top.ref, "depth": Self.maximumDepth, "max_nodes": 200,
                     ]
                     body["cursor"] = cursor
-                    let answer: ExpandData = try await post("/accessibility/expand", body, timeout: 5)
+                    let answer: ExpandData = try await post(
+                        "/accessibility/expand", body, timeout: Self.seconds(until: end)
+                    )
                     nodes += answer.nodes
                     cursor = answer.nodes.isEmpty ? nil : answer.page.nextCursor
                 } while cursor != nil
@@ -177,18 +265,20 @@ public final class NOCAClient: MacControl {
         )
     }
 
-    /// The controls with this role that hold no other one with it.
-    private static func innermost(_ role: String, in nodes: [Node]) -> [Node] {
-        let found = nodes.filter { $0.role == role }
-        return found.filter { node in !subtree(of: node, in: nodes).dropFirst().contains { $0.role == role } }
+    /// The sheets and popovers that hold no other one.
+    private static func dialogs<Item: TreeItem>(in nodes: [Item]) -> [Item] {
+        let found = nodes.filter { dialogRoles.contains($0.role) }
+        return found.filter { node in
+            !subtree(of: node, in: nodes).dropFirst().contains { dialogRoles.contains($0.role) }
+        }
     }
 
     /// A control and everything in it. Parents come before their children.
-    private static func subtree(of top: Node, in nodes: [Node]) -> [Node] {
-        var refs: Set = [top.ref]
+    private static func subtree<Item: TreeItem>(of top: Item, in nodes: [Item]) -> [Item] {
+        var ids: Set = [top.id]
         return nodes.filter { node in
-            if let parent = node.parentRef, refs.contains(parent) { refs.insert(node.ref) }
-            return refs.contains(node.ref)
+            if let parent = node.parentID, ids.contains(parent) { ids.insert(node.id) }
+            return ids.contains(node.id)
         }
     }
 
@@ -543,6 +633,48 @@ private struct SnapshotData: Decodable {
     let state: State
 }
 
+/// The answer to a read that the controller does not keep: the controls with
+/// the roles asked for, and what they are in.
+private struct SearchData: Decodable {
+    struct Item: Decodable, TreeItem {
+        let id: Int
+        let parentID: Int?
+        let role: String
+        let states: [String]
+        enum CodingKeys: String, CodingKey { case id = "node_index", parentID = "parent_index", role, states }
+    }
+    struct Counts: Decodable {
+        let retainedNodes, filteredNodes, truncatedNodes: Int
+        enum CodingKeys: String, CodingKey {
+            case retainedNodes = "retained_nodes", filteredNodes = "filtered_nodes", truncatedNodes = "truncated_nodes"
+        }
+    }
+    struct Truncation: Decodable { let truncated: Bool; let reason: String? }
+    struct Export: Decodable {
+        let outline: [Item]
+        let counts: Counts
+        let truncation: Truncation
+
+        var isMinimized: Bool { outline.first { $0.parentID == nil }?.states.contains("minimized") ?? false }
+
+        /// Whether no control was left out. A text that was cut does not matter.
+        var isComplete: Bool {
+            counts.truncatedNodes == 0 && (!truncation.truncated || truncation.reason == "field_limit")
+                // The outline has a length limit of its own.
+                && outline.count { SearchData.roles.contains($0.role) } == counts.retainedNodes - counts.filteredNodes
+        }
+    }
+    static let roles = ["window", "sheet", "popover"]
+    let export: Export
+}
+
+private protocol TreeItem {
+    associatedtype ID: Hashable
+    var id: ID { get }
+    var parentID: ID? { get }
+    var role: String { get }
+}
+
 private struct ExpandData: Decodable {
     struct Page: Decodable {
         let nextCursor: String?
@@ -562,7 +694,7 @@ private struct Bounds: Decodable {
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
-private struct Node: Decodable {
+private struct Node: Decodable, TreeItem {
     struct Name: Decodable { let status: String; let value: String? }
     let ref: String
     let parentRef: String?
@@ -575,6 +707,9 @@ private struct Node: Decodable {
     enum CodingKeys: String, CodingKey {
         case ref, parentRef = "parent_ref", role, name, actions, bounds, protected, enabled, focused
     }
+
+    var id: String { ref }
+    var parentID: String? { parentRef }
 
     var control: Control {
         Control(

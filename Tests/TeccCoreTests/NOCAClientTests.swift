@@ -16,6 +16,9 @@ private struct Request: Sendable {
     var json: [String: Any] { (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:] }
     var action: [String: Any] { (json["actions"] as? [[String: Any]])?.first ?? [:] }
     var target: [String: Any] { action["target"] as? [String: Any] ?? [:] }
+    var root: String? { (json["scope"] as? [String: String])?["root_id"] }
+    /// Whether the controller keeps what it read, which takes one of 8 places.
+    var isKept: Bool { json["retain"] as? Bool ?? true }
 }
 
 private enum Reply: Sendable {
@@ -59,12 +62,12 @@ private final class StubController: Sendable {
     func sent(_ path: String) -> [Request] { requests.withLock { $0.filter { $0.path == path } } }
     var actions: [Request] { sent("/actions") }
 
-    func client(cancelLimit: Duration = .seconds(5)) -> NOCAClient {
+    func client(cancelLimit: Duration = .seconds(5), lookLimit: Duration = .seconds(15)) -> NOCAClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubProtocol.self]
         return NOCAClient(
             baseURL: url, token: "test-token", trustedCertificate: Data(),
-            session: URLSession(configuration: configuration), cancelLimit: cancelLimit
+            session: URLSession(configuration: configuration), cancelLimit: cancelLimit, lookLimit: lookLimit
         )
     }
 
@@ -184,6 +187,42 @@ private func snapshot(
     """
 }
 
+/// A read that the controller does not keep: only the controls with the roles
+/// asked for and what they are in, with numbers in place of refs.
+private func export(
+    _ request: Request, of outline: [String], states: [String] = [], cutOff: Int = 0, reason: String? = nil
+) -> String {
+    let limit = request.json["max_nodes"] as? Int ?? 1000
+    let all = outline.map { try! JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+    let nodes = all.prefix(limit)
+    let roles = request.json["roles"] as? [String] ?? []
+    let numbers = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { ($1["ref"] as! String, $0) })
+    let parents = nodes.map { ($0["parent_ref"] as? String).flatMap { numbers[$0] } }
+    let matches = nodes.indices.filter { roles.isEmpty || roles.contains(nodes[$0]["role"] as! String) }
+    var shown = Set(matches)
+    for match in matches {
+        var next = parents[match]
+        while let index = next { shown.insert(index); next = parents[index] }
+    }
+    let exported = shown.sorted().map { index -> [String: Any] in
+        var node: [String: Any] = [
+            "node_index": index, "role": nodes[index]["role"]!, "states": index == 0 ? states : [], "protected": false,
+        ]
+        node["parent_index"] = parents[index]
+        return node
+    }
+    var truncation: [String: Any] = ["truncated": reason != nil || limit < all.count, "frontier_refs": [String]()]
+    truncation["reason"] = reason ?? (limit < all.count ? "node_limit" : nil)
+    let answer: [String: Any] = ["retained": false, "export": [
+        "observation_id": "state_not_kept", "lane": "semantic", "outline": exported, "truncation": truncation,
+        "counts": [
+            "retained_nodes": nodes.count, "returned_nodes": exported.count,
+            "filtered_nodes": nodes.count - matches.count, "truncated_nodes": limit < all.count ? 1 : cutOff,
+        ],
+    ] as [String: Any]]
+    return String(decoding: try! JSONSerialization.data(withJSONObject: answer), as: UTF8.self)
+}
+
 private let saveButton = """
     {"ref":"@e1","depth":1,"role":"button","name":{"status":"present","value":"Save"},"actions":["press"],
      "bounds":{"x":10,"y":20.5,"width":80,"height":24},"enabled":false,"focused":true,"protected":false}
@@ -240,6 +279,14 @@ private let unfocusedWindows = rootList(windows: #"""
      "active":false,"focused":false,
      "bounds":{"x":50,"y":60,"width":800,"height":600},"capabilities":["semantic_observe","semantic_action"]}
     """#)
+
+private func windowList(_ count: Int) -> String {
+    rootList(windows: (0..<count).map { """
+        {"root_id":"root_\($0)","kind":"window","pid":42,"title":"Letter \($0)","app_name":"Pages","bundle_id":"com.apple.Pages",
+         "active":false,"focused":false,
+         "bounds":{"x":\($0),"y":30,"width":800,"height":600},"capabilities":["semantic_observe","semantic_action"]}
+        """ }.joined(separator: ","))
+}
 
 private let plainWindow = [node("@e1", role: "window"), node("@e2", in: "@e1")]
 
@@ -441,23 +488,185 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         await #expect(throws: (any Error).self) { try await stub.client().look() }
     }
 
-    /// A second sheet could be hidden in the part that was not read.
-    @Test func isIncompleteWhenAnotherWindowWasReadInPart() async throws {
+    /// The controller keeps only 8 looks. A look at every window would push out
+    /// the one that is used.
+    @Test func looksOnceAtTheWindowWithTheSheet() async throws {
+        let stub = windowsController(10) { $0 == 0 ? windowWithDialog("sheet") : plainWindow }
+        let client = stub.client()
+        let state = try await client.look()
+        #expect(state.controls.map(\.ref) == ["@e3", "@e4", "@e6"])
+        #expect(state.isComplete)
+
+        let reads = stub.sent("/accessibility/snapshot")
+        #expect(reads.filter(\.isKept).map(\.root) == ["root_0"])
+        #expect(reads.last?.isKept == true)
+        #expect(reads.last?.json["max_nodes"] as? Int == 5000)
+        let searches = reads.filter { !$0.isKept && $0.json["max_nodes"] as? Int != 1 }
+        #expect(searches.map(\.root) == (0..<10).map { "root_\($0)" })
+        for search in searches {
+            #expect(Set(search.json["roles"] as? [String] ?? []) == ["window", "sheet", "popover"])
+            // As far as the look itself goes.
+            #expect(search.json["max_nodes"] as? Int == 5000)
+            #expect(search.json["max_depth"] as? Int == 100)
+        }
+        #expect(await client.perform(.press(ref: "@e6"), in: state) == .done)
+        #expect(stub.actions.last?.json["state_id"] as? String == "state_root_0")
+    }
+
+    @Test func leavesMinimisedWindowsOut() async throws {
+        let stub = windowsController(4, minimised: [0, 2]) { $0 == 3 || $0 == 0 ? windowWithDialog("sheet") : plainWindow }
+        let state = try await stub.client().look()
+        #expect(state.stateID == "state_root_3")
+        let whole = stub.sent("/accessibility/snapshot").filter { $0.json["max_nodes"] as? Int != 1 }
+        #expect(whole.map(\.root) == ["root_1", "root_3", "root_3"])
+    }
+
+    /// With one window there is nothing to search.
+    @Test func readsAnOnlyWindowOnce() async throws {
+        let stub = windowsController(1) { _ in windowWithDialog("sheet") }
+        _ = try await stub.client().look()
+        #expect(stub.sent("/accessibility/snapshot").count { $0.json["max_nodes"] as? Int != 1 } == 1)
+    }
+
+    @Test func failsWhenTheSheetClosesDuringTheLook() async {
         let stub = StubController { request in
             switch request.path {
-            case "/accessibility/roots": return .ok(unfocusedWindows)
+            case "/accessibility/roots": .ok(windowList(3))
             case "/accessibility/snapshot":
-                let root = (request.json["scope"] as? [String: String])?["root_id"]
-                return root == "root_ax_window"
-                    ? .ok(snapshot(id: "state_sheet", outline: windowWithDialog("sheet")))
-                    : .ok(snapshot(id: "state_other", outline: plainWindow, cutOff: 1))
+                request.isKept ? .ok(snapshot(id: "state_1", outline: plainWindow))
+                    : .ok(export(request, of: request.root == "root_1" ? windowWithDialog("sheet") : plainWindow))
+            default: nil
+            }
+        }
+        let error = await #expect(throws: (any Error).self) { try await stub.client().look() }
+        #expect(error?.localizedDescription == "The window changed during the look.")
+        #expect(stub.sent("/accessibility/snapshot").count(where: \.isKept) == 1)
+    }
+
+    /// A second sheet could be hidden in the part that was not read.
+    @Test(arguments: [(1, "node_limit"), (0, "deadline"), (1, "field_limit")])
+    func isIncompleteWhenTheSearchWasCutShort(cutOff: Int, reason: String) async throws {
+        let stub = windowsController(3, others: { .ok(export($0, of: plainWindow, cutOff: cutOff, reason: reason)) }) { _ in
+            windowWithDialog("sheet")
+        }
+        let state = try await stub.client().look()
+        #expect(state.stateID == "state_root_0")
+        #expect(!state.isComplete)
+    }
+
+    /// Here only a text was too long.
+    @Test func aCutTextInTheSearchHidesNothing() async throws {
+        let stub = windowsController(3, others: { .ok(export($0, of: plainWindow, reason: "field_limit")) }) { _ in
+            windowWithDialog("sheet")
+        }
+        #expect(try await stub.client().look().isComplete)
+    }
+
+    /// The controller shows a limited number of controls. Here a third match is
+    /// missing, though a group around the sheet makes three controls.
+    @Test func isIncompleteWhenTheSearchDidNotShowEveryMatch() async throws {
+        let outline = [node("@e1", role: "window"), node("@e2", in: "@e1", role: "group"), node("@e3", in: "@e2", role: "sheet")]
+        let stub = StubController { request in
+            switch request.path {
+            case "/accessibility/roots": return .ok(windowList(2))
+            case "/accessibility/snapshot":
+                let outline = request.root == "root_0" ? outline : plainWindow
+                if request.isKept { return .ok(snapshot(id: "state_1", outline: outline)) }
+                let answer = export(request, of: outline)
+                return .ok(request.root == "root_0" ? answer.replacing(#""filtered_nodes":1"#, with: #""filtered_nodes":0"#) : answer)
             default: return nil
             }
         }
-        let state = try await stub.client().look()
-        #expect(state.stateID == "state_sheet")
+        #expect(try await stub.client().look().isComplete == false)
+    }
+
+    @Test func isIncompleteWhenAWindowCouldNotBeSearched() async throws {
+        let stub = windowsController(3, others: { _ in .error(504, "deadline_exceeded") }) { _ in windowWithDialog("sheet") }
+        #expect(try await stub.client().look().isComplete == false)
+    }
+
+    // MARK: Time
+
+    /// `slow` is the first kind of read that gets no answer.
+    @Test(arguments: ["list", "search", "look"])
+    func aLookEndsInTime(slow: String) async {
+        let stub = StubController { request in
+            let kind = request.path == "/accessibility/roots" ? "list" : request.isKept ? "look" : "search"
+            if kind == slow { try? await Task.sleep(for: .seconds(20)) }
+            return kind == "list" ? .ok(windowList(3)) : .ok(
+                request.isKept ? snapshot(id: "state_1", outline: windowWithDialog("sheet"))
+                    : export(request, of: request.root == "root_1" ? windowWithDialog("sheet") : plainWindow)
+            )
+        }
+        let clock = ContinuousClock()
+        let took = await clock.measure {
+            await #expect(throws: (any Error).self) { try await stub.client(lookLimit: .milliseconds(400)).look() }
+        }
+        #expect(took < .seconds(3))
+    }
+
+    /// The controller is told how long it may take, so that many slow windows
+    /// still leave time for the look itself.
+    @Test func aSlowSearchLeavesTimeForTheLook() async throws {
+        let stub = windowsController(10, others: { request in
+            try? await Task.sleep(for: .milliseconds(request.json["deadline_ms"] as? Int ?? 10_000))
+            return .ok(export(request, of: plainWindow, reason: "deadline"))
+        }) { _ in windowWithDialog("sheet") }
+        let state = try await stub.client(lookLimit: .seconds(4)).look()
+        #expect(state.controls.map(\.ref) == ["@e3", "@e4", "@e6"])
+        #expect(!state.isComplete)
+        let kept = try #require(stub.sent("/accessibility/snapshot").last)
+        #expect(kept.json["deadline_ms"] as? Int ?? 0 >= 1000)
+        #expect(kept.json["deadline_ms"] as? Int ?? .max <= 4000)
+    }
+
+    /// Even the smallest read of the second window gets no answer in time.
+    @Test func aStuckWindowDoesNotStopTheSearchOfOthers() async throws {
+        let stub = StubController { request in
+            switch request.path {
+            case "/accessibility/roots": return .ok(windowList(3))
+            case "/accessibility/snapshot":
+                if request.root == "root_1" {
+                    try? await Task.sleep(for: .milliseconds(request.json["deadline_ms"] as? Int ?? 10_000))
+                    return .error(504, "deadline_exceeded")
+                }
+                let outline = request.root == "root_2" ? windowWithDialog("sheet") : plainWindow
+                return .ok(request.isKept ? snapshot(id: "state_1", outline: outline) : export(request, of: outline))
+            default: return nil
+            }
+        }
+        let state = try await stub.client(lookLimit: .seconds(4)).look()
+        #expect(state.controls.map(\.ref) == ["@e3", "@e4", "@e6"])
         #expect(!state.isComplete)
     }
+
+    // MARK: A sheet and a popover
+
+    private static let popoverInSheet = windowWithDialog("sheet") + [
+        node("@e7", in: "@e6", role: "popover", bounds: dialogBounds), node("@e8", in: "@e7"),
+    ]
+    private static let popoverBesideSheet = windowWithDialog("sheet") + [
+        node("@e7", in: "@e2", role: "popover", bounds: dialogBounds), node("@e8", in: "@e7"),
+    ]
+
+    @Test(arguments: [unfocusedWindows, roots])
+    func describesThePopoverOnASheet(list: String) async throws {
+        let stub = sheetController(list: list) { $0 == "root_ax_window" ? Self.popoverInSheet : plainWindow }
+        #expect(try await stub.client().look().controls.map(\.ref) == ["@e7", "@e8"])
+    }
+
+    @Test(arguments: [unfocusedWindows, roots])
+    func failsWithAPopoverBesideASheet(list: String) async {
+        let stub = sheetController(list: list) { $0 == "root_ax_window" ? Self.popoverBesideSheet : plainWindow }
+        await #expect(throws: (any Error).self) { try await stub.client().look() }
+    }
+
+    @Test func failsWithASheetAndAPopoverOnTwoWindows() async {
+        let stub = sheetController { windowWithDialog($0 == "root_ax_window" ? "sheet" : "popover") }
+        await #expect(throws: (any Error).self) { try await stub.client().look() }
+    }
+
+    // MARK: Neither
 
     @Test func failsWhenNothingHasTheKeyboard() async {
         let stub = sheetController { _ in plainWindow }
@@ -480,10 +689,29 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
             case "/accessibility/roots": return .ok(list)
             case "/accessibility/snapshot":
                 // The controller leaves dialogs out of "active_window".
-                guard let root = (request.json["scope"] as? [String: String])?["root_id"] else {
-                    return .error(404, "root_not_found")
-                }
-                return .ok(snapshot(id: "state_\(root)", outline: outline(root)))
+                guard let root = request.root else { return .error(404, "root_not_found") }
+                return .ok(
+                    request.isKept ? snapshot(id: "state_\(root)", outline: outline(root)) : export(request, of: outline(root))
+                )
+            default: return nil
+            }
+        }
+    }
+
+    /// Windows root_0, root_1 and so on, none focused. `others` answers the
+    /// search of every window but the first.
+    private func windowsController(
+        _ count: Int, minimised: Set<Int> = [], others: (@Sendable (Request) async -> Reply)? = nil,
+        _ outline: @escaping @Sendable (Int) -> [String]
+    ) -> StubController {
+        StubController { request in
+            switch request.path {
+            case "/accessibility/roots": return .ok(windowList(count))
+            case "/accessibility/snapshot":
+                let root = request.root ?? "", number = Int(root.dropFirst(5)) ?? 0
+                if request.isKept { return .ok(snapshot(id: "state_\(root)", outline: outline(number))) }
+                if let others, number > 0, request.json["max_nodes"] as? Int != 1 { return await others(request) }
+                return .ok(export(request, of: outline(number), states: minimised.contains(number) ? ["minimized"] : []))
             default: return nil
             }
         }
@@ -939,6 +1167,33 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
             let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
             #expect(mode == 0o600)
         }
+    }
+
+    /// Quitting ends openssl too, which nothing would watch any more.
+    @Test(arguments: [true, false]) func openSSLCanBeStopped(whileItRuns: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tecc-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let slow = directory.appending(path: "slow"), pidFile = directory.appending(path: "pid")
+        try Data("#!/bin/sh\necho $$ > '\(pidFile.path)'\nexec /bin/sleep 6\n".utf8).write(to: slow)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
+
+        let stopper = LocalCertificate.Stopper()
+        if !whileItRuns { stopper.stop() }
+        let clock = ContinuousClock(), start = clock.now
+        let making = Task.detached {
+            try LocalCertificate.create(in: directory, openssl: slow, limit: 8, stopper: stopper)
+        }
+        var pid: Int32?
+        while whileItRuns, pid == nil, clock.now - start < .seconds(5) {
+            try await Task.sleep(for: .milliseconds(10))
+            pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        stopper.stop()
+        await #expect(throws: LocalCertificate.CreationFailed.self) { try await making.value }
+        #expect(clock.now - start < .seconds(5))
+        if whileItRuns { #expect(kill(try #require(pid), 0) == -1) }
+        else { #expect(!FileManager.default.fileExists(atPath: pidFile.path)) }
     }
 
     @Test func aHangingOpensslIsEnded() throws {

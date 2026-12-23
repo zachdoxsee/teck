@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A short-lived certificate for one controller on 127.0.0.1.
 ///
@@ -13,13 +14,45 @@ public struct LocalCertificate: Sendable {
         public let errorDescription: String? = "The controller's certificate could not be made."
     }
 
+    /// Ends the openssl of one `create`, from any thread.
+    public final class Stopper: Sendable {
+        private struct State {
+            var isStopped = false
+            var openssl: pid_t?
+        }
+        private let state = Mutex(State())
+
+        public init() {}
+
+        /// Returns at once. That `create` fails, also if it has yet to begin.
+        public func stop() {
+            state.withLock { state in
+                state.isStopped = true
+                if let openssl = state.openssl { kill(openssl, SIGKILL) }
+            }
+        }
+
+        fileprivate func run(_ openssl: Process) throws {
+            try state.withLock { state in
+                guard !state.isStopped else { throw CreationFailed() }
+                try openssl.run()
+                state.openssl = openssl.processIdentifier
+            }
+        }
+
+        /// From here on, its process ID may belong to another program.
+        fileprivate func ended() { state.withLock { $0.openssl = nil } }
+    }
+
     /// `directory` must be readable by this user only.
-    public static func create(in directory: URL) throws -> LocalCertificate {
-        try create(in: directory, openssl: URL(filePath: "/usr/bin/openssl"), limit: 10)
+    public static func create(in directory: URL, stopper: Stopper = Stopper()) throws -> LocalCertificate {
+        try create(in: directory, openssl: URL(filePath: "/usr/bin/openssl"), limit: 10, stopper: stopper)
     }
 
     /// `limit` is in seconds. A slower openssl is ended.
-    static func create(in directory: URL, openssl program: URL, limit: Double) throws -> LocalCertificate {
+    static func create(
+        in directory: URL, openssl program: URL, limit: Double, stopper: Stopper = Stopper()
+    ) throws -> LocalCertificate {
         let certificateFile = directory.appending(path: "certificate.pem")
         let keyFile = directory.appending(path: "key.pem")
         let settings = directory.appending(path: "openssl.cnf")
@@ -52,8 +85,11 @@ public struct LocalCertificate: Sendable {
         openssl.standardOutput = FileHandle.nullDevice
         openssl.standardError = FileHandle.nullDevice
         let ended = DispatchSemaphore(value: 0)
-        openssl.terminationHandler = { _ in ended.signal() }
-        try openssl.run()
+        openssl.terminationHandler = { _ in
+            stopper.ended()
+            ended.signal()
+        }
+        try stopper.run(openssl)
         guard ended.wait(timeout: .now() + limit) == .success else {
             kill(openssl.processIdentifier, SIGKILL)
             ended.wait()

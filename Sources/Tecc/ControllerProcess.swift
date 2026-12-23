@@ -21,6 +21,7 @@ final class ControllerProcess {
     private final class Launch {
         let directory: URL
         let lifeline = Pipe()
+        let certificateStopper = LocalCertificate.Stopper()
         /// Nil until the certificate is made.
         var process: Process?
         var isReady = false
@@ -74,7 +75,7 @@ final class ControllerProcess {
         do {
             // Two controllers must never work the Mac at once.
             await withCheckedContinuation { done in endings.notify(queue: .global()) { @Sendable in done.resume() } }
-            let certificate = try await Self.makeCertificate(in: directory)
+            let certificate = try await Self.makeCertificate(in: directory, launch.certificateStopper)
             guard self.launch === launch else { throw Self.stopped }
             let (client, process) = try run(launch, certificate)
             try await waitUntilReady(client, process, launch)
@@ -146,6 +147,7 @@ final class ControllerProcess {
     }
 
     private func end(_ launch: Launch) {
+        launch.certificateStopper.stop()
         try? launch.lifeline.fileHandleForWriting.close()
         let process = launch.process, directory = launch.directory, seconds = Self.stopLimit
         DispatchQueue.global(qos: .userInitiated).async(group: endings) { @Sendable in
@@ -186,10 +188,12 @@ final class ControllerProcess {
     }
 
     /// Not on the main thread, since it can take a moment.
-    private nonisolated static func makeCertificate(in directory: URL) async throws -> LocalCertificate {
+    private nonisolated static func makeCertificate(
+        in directory: URL, _ stopper: LocalCertificate.Stopper
+    ) async throws -> LocalCertificate {
         try await withCheckedThrowingContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async {
-                done.resume(with: Result { try LocalCertificate.create(in: directory) })
+                done.resume(with: Result { try LocalCertificate.create(in: directory, stopper: stopper) })
             }
         }
     }
