@@ -1,0 +1,365 @@
+diff --git a/controllers/computer_controller/platforms/macos/native.py b/controllers/computer_controller/platforms/macos/native.py
+index 05dcaeb1391f38b0552ba293e3dcc1e2276f1cb7..6741278ea22eafeb0814c9f6d9a08aa2d2f6931a 100644
+--- a/controllers/computer_controller/platforms/macos/native.py
++++ b/controllers/computer_controller/platforms/macos/native.py
+@@ -25,6 +25,7 @@ from computer_controller.core.visual_transforms import round_coordinate
+ 
+ MAX_DISPLAYS = 64
+ MAX_CAPTURE_PIXELS = 100_000_000
++_FOCUS_IDENTITY_LIMIT_NS = 250_000_000
+ MACOS_ROUNDING = RoundingRule.NEAREST_HALF_AWAY_FROM_ZERO
+ 
+ 
+@@ -830,7 +831,9 @@ class MacVisualNative:
+ 
+     def _capture_focus_identity(self, deadline_ns: int) -> str | None:
+         try:
+-            return self.focused_window_identity(deadline_ns)
++            return self.focused_window_identity(
++                min(deadline_ns, time.monotonic_ns() + _FOCUS_IDENTITY_LIMIT_NS)
++            )
+         except MacVisualUnavailable:
+             # AX may be unavailable even when screen recording works. Keep the
+             # image usable, but do not authorize desktop-grounded keyboard input.
+diff --git a/controllers/computer_controller/platforms/macos/semantic.py b/controllers/computer_controller/platforms/macos/semantic.py
+index 3e0868129d3d8980547894be64313f354fd5e427..8c610e0615e35d6184b2aa438ece5282a2f27152 100644
+--- a/controllers/computer_controller/platforms/macos/semantic.py
++++ b/controllers/computer_controller/platforms/macos/semantic.py
+@@ -76,6 +76,7 @@ from computer_controller.platforms.native_window_identity import (
+ 
+ 
+ MACOS_AX_PROVIDER = "macos_ax"
++_APPLICATION_ENUMERATION_LIMIT_NS = 250_000_000
+ MACOS_AX_LOOKS_MAX = 8
+ 
+ 
+@@ -555,24 +556,29 @@ class PyObjCMacAxBackend:
+             native_application = self._ax.AXUIElementCreateApplication(
+                 application_pid
+             )
++            # One application that does not answer must not use up the
++            # deadline shared by all of them.
++            app_deadline_ns = min(
++                deadline_ns,
++                self._monotonic_ns() + _APPLICATION_ENUMERATION_LIMIT_NS,
++            )
+             try:
+                 native_application = self._validate_root(
+-                    native_application, deadline_ns
++                    native_application, app_deadline_ns
+                 )
+                 # AppKit's isActive can remain cached in this non-AppKit
+                 # worker loop. AXFrontmost is a fresh native attribute read.
+                 frontmost = self.attribute(
+-                    native_application, MacAxAttribute.FRONTMOST, deadline_ns
++                    native_application, MacAxAttribute.FRONTMOST, app_deadline_ns
+                 )
+                 windows, _ = self._bounded_attribute_values(
+                     native_application,
+                     MacAxAttribute.WINDOWS,
+                     max(0, 10_000 - len(roots)),
+-                    deadline_ns,
++                    app_deadline_ns,
+                 )
+-            except MacAxNativeError as exc:
+-                if exc.code == AxWorkerErrorCode.DEADLINE_EXCEEDED:
+-                    raise
++            except MacAxNativeError:
++                self._check_deadline(deadline_ns)
+                 continue
+ 
+             app_identity = (
+@@ -600,37 +606,43 @@ class PyObjCMacAxBackend:
+                 app_values["app_name"] = app_name
+             if bundle_id:
+                 app_values["bundle_id"] = bundle_id
++            first_app_root = len(roots)
+             roots.append(NativeRootDescriptor(**app_values))
+             if len(roots) >= 10_000:
+                 break
+ 
+-            focused_window = self.attribute(
+-                native_application,
+-                MacAxAttribute.FOCUSED_WINDOW,
+-                deadline_ns,
+-            )
+-            for index, window in enumerate(windows):
+-                self._check_deadline(deadline_ns)
+-                descriptor = self._window_descriptor(
+-                    window,
+-                    index=index,
+-                    application_pid=application_pid,
+-                    process_generation=process_generation,
+-                    app_identity=app_identity,
+-                    app_name=app_name,
+-                    bundle_id=bundle_id,
+-                    focused_window=(
+-                        focused_window.value
+-                        if application_active and focused_window.state == MacAxAttributeState.VALUE
+-                        else None
+-                    ),
+-                    deadline_ns=deadline_ns,
++            try:
++                focused_window = self.attribute(
++                    native_application,
++                    MacAxAttribute.FOCUSED_WINDOW,
++                    app_deadline_ns,
+                 )
+-                if descriptor.transient and not include_transient:
+-                    continue
+-                roots.append(descriptor)
+-                if len(roots) >= 10_000:
+-                    break
++                for index, window in enumerate(windows):
++                    self._check_deadline(app_deadline_ns)
++                    descriptor = self._window_descriptor(
++                        window,
++                        index=index,
++                        application_pid=application_pid,
++                        process_generation=process_generation,
++                        app_identity=app_identity,
++                        app_name=app_name,
++                        bundle_id=bundle_id,
++                        focused_window=(
++                            focused_window.value
++                            if application_active and focused_window.state == MacAxAttributeState.VALUE
++                            else None
++                        ),
++                        deadline_ns=app_deadline_ns,
++                    )
++                    if descriptor.transient and not include_transient:
++                        continue
++                    roots.append(descriptor)
++                    if len(roots) >= 10_000:
++                        break
++            except MacAxNativeError:
++                self._check_deadline(deadline_ns)
++                del roots[first_app_root:]
++                continue
+             if len(roots) >= 10_000:
+                 break
+         return tuple(roots)
+diff --git a/controllers/computer_controller/services/http_surface.py b/controllers/computer_controller/services/http_surface.py
+index 38fb2baa5ae32150c0113e59317b5f092d3ba376..c5fc3bc0380b901f491e26c39654370b8fe69849 100644
+--- a/controllers/computer_controller/services/http_surface.py
++++ b/controllers/computer_controller/services/http_surface.py
+@@ -268,6 +268,7 @@ class Phase1HttpApplicationService:
+             principal_hash=principal_hash,
+             absolute_deadline_monotonic_ns=absolute_deadline_monotonic_ns,
+             cancellation=cancellation,
++            semantic=False,
+         )
+         if self._visual_provider not in refreshed:
+             raise HttpCapabilityUnavailable(
+@@ -410,6 +411,7 @@ class Phase1HttpApplicationService:
+         principal_hash: str,
+         absolute_deadline_monotonic_ns: int,
+         cancellation,
++        semantic: bool = True,
+     ) -> frozenset[str]:
+         refreshed: set[str] = set()
+         pid = None if isinstance(query.pid, UnsetType) else query.pid
+@@ -450,7 +452,11 @@ class Phase1HttpApplicationService:
+                     cancellation=cancellation,
+                 )
+                 refreshed.add(self._visual_provider)
+-        if self._semantic_worker is not None and self._semantic_provider is not None:
++        if (
++            semantic
++            and self._semantic_worker is not None
++            and self._semantic_provider is not None
++        ):
+             request_id = self._identities.new_request_id()
+             try:
+                 response = self._semantic_worker.send(
+diff --git a/controllers/computer_controller/tests/test_http_surface.py b/controllers/computer_controller/tests/test_http_surface.py
+index 3bbb4866001b443cdbb51cef265bd9292f9c42e8..0eb46f57c57330bb5feda1bcec01ce05cc49947c 100644
+--- a/controllers/computer_controller/tests/test_http_surface.py
++++ b/controllers/computer_controller/tests/test_http_surface.py
+@@ -545,6 +545,57 @@ class HttpRootRefreshTests(unittest.TestCase):
+         query = service._refresh_roots.call_args.args[0]
+         self.assertTrue(query.include_transient)
+ 
++    def test_visual_capture_does_not_wait_for_the_semantic_worker(self):
++        from computer_controller.services import http_surface
++
++        deadline_ns = 1_000
++        now_ns = [1]
++        adapter = mock.Mock()
++        adapter.enumerate_roots.return_value = AdapterEnumerateRootsResult(
++            provider_generation=1,
++            roots=[],
++        )
++        service, roots = self._service(
++            visual_adapter=adapter, semantic_service=mock.Mock()
++        )
++        record = build_root_record(lane=Lane.VISUAL)
++        record = record.model_copy(update={
++            "descriptor": record.descriptor.model_copy(
++                update={"provider": "visual-http-test"}
++            ),
++        })
++        roots.require_live.return_value = record
++        service._clock.monotonic_ns.side_effect = lambda: now_ns[0]
++        service._scheduler.acquire.return_value = mock.Mock(
++            lease_id="lease_capture",
++            epochs=[mock.Mock(resource_key="window:test", epoch=0)],
++        )
++
++        def never_answers(request):
++            now_ns[0] = request.absolute_deadline_monotonic_ns
++            raise RuntimeError("semantic worker timed out")
++
++        service._semantic_worker = mock.Mock(generation=1)
++        service._semantic_worker.send.side_effect = never_answers
++
++        def capture(*args, **kwargs):
++            self.assertLess(now_ns[0], deadline_ns)
++            return "captured"
++
++        service._visual_capture.capture.side_effect = capture
++        with mock.patch.object(
++            http_surface, "root_resource_key", return_value="window:test"
++        ):
++            result = service.visual_capture(
++                VisualCaptureQuery(root_id=record.descriptor.root_id),
++                principal_hash="0" * 16,
++                absolute_deadline_monotonic_ns=deadline_ns,
++                cancellation=mock.Mock(cancellation_id="cancel_capture"),
++            )
++
++        self.assertEqual(result, "captured")
++        service._semantic_worker.send.assert_not_called()
++
+ 
+ class HttpAdmissionTests(unittest.TestCase):
+     def test_verifier_credentials_preserve_scopes_and_reject_legacy_in_strict_mode(self):
+diff --git a/controllers/computer_controller/tests/test_macos_semantic_provider.py b/controllers/computer_controller/tests/test_macos_semantic_provider.py
+index 3f2b51adaec0dfc962bb66e66426d0659f3e2e7c..63355213908a9cde1cf2405c96629fa3f9886a0a 100644
+--- a/controllers/computer_controller/tests/test_macos_semantic_provider.py
++++ b/controllers/computer_controller/tests/test_macos_semantic_provider.py
+@@ -430,6 +430,7 @@ class MacAxSemanticProviderTests(unittest.TestCase):
+         ]
+         backend._ax = mock.Mock()
+         backend._ax.AXUIElementCreateApplication.return_value = native_application
++        backend._monotonic_ns = mock.Mock(return_value=1)
+         backend._require_available = mock.Mock()
+         backend._check_deadline = mock.Mock()
+         backend._bounded_attribute_values = mock.Mock(return_value=((window,), 1))
+@@ -480,6 +481,87 @@ class MacAxSemanticProviderTests(unittest.TestCase):
+         no_focus = backend.enumerate_roots(pid=None, include_transient=False, deadline_ns=1_000)
+         self.assertFalse(any(root.focused for root in no_focus))
+ 
++    def _two_application_backend(self, *, stalled_attribute):
++        """Build two fake apps; the first never answers one attribute."""
++
++        backend = object.__new__(PyObjCMacAxBackend)
++        backend.now_ns = 0
++        backend._monotonic_ns = lambda: backend.now_ns
++        backend._require_available = mock.Mock()
++        launch_date = mock.Mock()
++        launch_date.timeIntervalSince1970.return_value = 1_700_000_000.0
++        applications = []
++        for pid in (101, 202):
++            application = mock.Mock()
++            application.processIdentifier.return_value = pid
++            application.isTerminated.return_value = False
++            application.localizedName.return_value = f"App {pid}"
++            application.bundleIdentifier.return_value = f"test.app{pid}"
++            application.launchDate.return_value = launch_date
++            applications.append(application)
++        backend._running_applications = mock.Mock(return_value=applications)
++        backend._ax = mock.Mock()
++        backend._ax.AXUIElementCreateApplication.side_effect = (
++            lambda pid: ("application", pid)
++        )
++
++        def answer(element, name, deadline_ns):
++            if element[1] == 101 and name == stalled_attribute:
++                # A native AX call blocks until its messaging timeout expires.
++                backend.now_ns = max(backend.now_ns, deadline_ns)
++                raise MacAxDeadlineExceeded()
++            if name == MacAxAttribute.ROLE:
++                return MacAxAttributeValue.present(
++                    "AXApplication" if element[0] == "application" else "AXWindow"
++                )
++            if name == MacAxAttribute.WINDOW_NUMBER:
++                return MacAxAttributeValue.present(element[1] + 1)
++            if name in {MacAxAttribute.FRONTMOST, MacAxAttribute.MINIMIZED}:
++                return MacAxAttributeValue.present(False)
++            return MacAxAttributeValue.unsupported()
++
++        def windows(element, name, limit, deadline_ns):
++            answer(element, name, deadline_ns)
++            return (("window", element[1]),), 1
++
++        backend.attribute = answer
++        backend._bounded_attribute_values = windows
++        return backend
++
++    def test_stalled_application_is_skipped_during_enumeration(self):
++        for stalled_attribute in (
++            MacAxAttribute.WINDOWS,
++            MacAxAttribute.FOCUSED_WINDOW,
++            MacAxAttribute.TITLE,
++        ):
++            with self.subTest(stalled_attribute=stalled_attribute):
++                backend = self._two_application_backend(
++                    stalled_attribute=stalled_attribute
++                )
++                roots = backend.enumerate_roots(
++                    pid=None,
++                    include_transient=True,
++                    deadline_ns=5_000_000_000,
++                )
++                self.assertEqual(
++                    [root.native_surface_identity for root in roots],
++                    ["desktop", "application:202", "window:203"],
++                )
++                self.assertLessEqual(backend.now_ns, 250_000_000)
++
++    def test_enumeration_still_raises_when_the_overall_deadline_expires(self):
++        for stalled_attribute in (MacAxAttribute.WINDOWS, MacAxAttribute.TITLE):
++            with self.subTest(stalled_attribute=stalled_attribute):
++                backend = self._two_application_backend(
++                    stalled_attribute=stalled_attribute
++                )
++                with self.assertRaises(MacAxDeadlineExceeded):
++                    backend.enumerate_roots(
++                        pid=None,
++                        include_transient=True,
++                        deadline_ns=100_000_000,
++                    )
++
+     def test_active_application_does_not_guess_first_window_is_active(self):
+         backend = object.__new__(PyObjCMacAxBackend)
+         window = object()
+diff --git a/controllers/computer_controller/tests/test_macos_visual_adapter.py b/controllers/computer_controller/tests/test_macos_visual_adapter.py
+index b076d53156f8c924ae48dee266f7722c5e148518..272866f741c416f6bc2994f42cc1da69cbd6cd74 100644
+--- a/controllers/computer_controller/tests/test_macos_visual_adapter.py
++++ b/controllers/computer_controller/tests/test_macos_visual_adapter.py
+@@ -998,6 +998,24 @@ class MacAdapterTests(unittest.TestCase):
+         captured = native.capture(deadline_ns=deadline(), media_type="image/png")
+         self.assertIsNone(captured.focused_window)
+ 
++    def test_capture_completes_when_the_focused_application_never_answers(self):
++        _, _, api = self._focus_api(MacPermissionSnapshot(True, True, True, True))
++        native = MacVisualNative(api)
++
++        def never_answers(deadline_ns):
++            # Block until the caller's AX messaging timeout expires.
++            time.sleep(max(0, deadline_ns - time.monotonic_ns()) / 1e9)
++            raise MacVisualUnavailable("ax_focus_timed_out")
++
++        api.focused_window = mock.Mock(side_effect=never_answers)
++        started_ns = time.monotonic_ns()
++        captured = native.capture(
++            deadline_ns=started_ns + 2_000_000_000, media_type="image/png"
++        )
++        self.assertIsNone(captured.focused_window)
++        self.assertTrue(captured.image_bytes)
++        self.assertLess(time.monotonic_ns() - started_ns, 1_000_000_000)
++
+     def test_keyboard_expected_focus_root_must_match_precondition(self):
+         fixture = conformance_fixture()
+         request = fixture.keyboard.model_copy(

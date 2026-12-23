@@ -1,0 +1,107 @@
+diff --git a/controllers/computer_controller/platforms/macos/semantic.py b/controllers/computer_controller/platforms/macos/semantic.py
+index 8c610e0615e35d6184b2aa438ece5282a2f27152..a48c3774d51c160417614a4beb857aaba547587e 100644
+--- a/controllers/computer_controller/platforms/macos/semantic.py
++++ b/controllers/computer_controller/platforms/macos/semantic.py
+@@ -328,15 +328,6 @@ class PyObjCMacAxBackend:
+             ):
+                 identities.add(f"window:{number.value}")
+                 identities.add(str(number.value))
+-            identifier = self.attribute(
+-                window,
+-                MacAxAttribute.IDENTIFIER,
+-                deadline_ns,
+-            )
+-            if identifier.state == MacAxAttributeState.VALUE and isinstance(
+-                identifier.value, str
+-            ):
+-                identities.add(f"identifier:{identifier.value}")
+             if root.native_surface_identity in identities:
+                 return self._validate_root(window, deadline_ns)
+         raise MacAxNativeError(
+@@ -669,13 +660,8 @@ class PyObjCMacAxBackend:
+         kind = _macos_root_kind(str(native_role), str(native_subrole))
+         transient = kind in {RootKind.DIALOG, RootKind.SHEET, RootKind.POPOVER}
+         number = self.attribute(window, MacAxAttribute.WINDOW_NUMBER, deadline_ns)
+-        identifier = self.attribute(window, MacAxAttribute.IDENTIFIER, deadline_ns)
+         if number.state == MacAxAttributeState.VALUE and isinstance(number.value, int):
+             surface_identity = f"window:{number.value}"
+-        elif identifier.state == MacAxAttributeState.VALUE and isinstance(
+-            identifier.value, str
+-        ) and identifier.value:
+-            surface_identity = f"identifier:{identifier.value[:384]}"
+         else:
+             surface_identity = self._window_identity_map().identity(
+                 (application_pid, process_generation),
+diff --git a/controllers/computer_controller/tests/test_macos_semantic_provider.py b/controllers/computer_controller/tests/test_macos_semantic_provider.py
+index 63355213908a9cde1cf2405c96629fa3f9886a0a..7652c10ac59591ea229703cd95af384ec7f77638 100644
+--- a/controllers/computer_controller/tests/test_macos_semantic_provider.py
++++ b/controllers/computer_controller/tests/test_macos_semantic_provider.py
+@@ -652,6 +652,68 @@ class MacAxSemanticProviderTests(unittest.TestCase):
+         )
+         self.assertTrue(first.native_surface_identity.startswith("window-token:"))
+ 
++    def test_windows_sharing_an_ax_identifier_keep_separate_identities(self):
++        backend = object.__new__(PyObjCMacAxBackend)
++        backend._monotonic_ns = mock.Mock(return_value=1)
++        backend._validate_root = lambda element, deadline_ns: element
++        backend._require_available = mock.Mock()
++        backend._ax = mock.Mock()
++        window_a = object()
++        window_b = object()
++        backend._bounded_attribute_values = mock.Mock(
++            return_value=((window_a, window_b), 2)
++        )
++
++        def attribute(element, name, deadline_ns):
++            if name == MacAxAttribute.ROLE:
++                return MacAxAttributeValue.present("AXWindow")
++            if name == MacAxAttribute.IDENTIFIER:
++                return MacAxAttributeValue.present("shared-identifier")
++            return MacAxAttributeValue.unsupported()
++
++        backend.attribute = attribute
++
++        def describe(window, index):
++            return backend._window_descriptor(
++                window,
++                index=index,
++                application_pid=123,
++                process_generation=7,
++                app_identity="ax:application:123:7",
++                app_name="Fixture",
++                bundle_id=None,
++                focused_window=None,
++                deadline_ns=1_000,
++            )
++
++        first = [describe(window_a, 0), describe(window_b, 1)]
++        second = [describe(window_a, 0), describe(window_b, 1)]
++        identities = [item.native_surface_identity for item in first]
++        self.assertEqual(len(set(identities)), 2)
++        self.assertEqual(
++            identities, [item.native_surface_identity for item in second]
++        )
++
++        def resolve(native_surface_identity):
++            return backend.resolve_root(
++                NativeRootLocator(
++                    provider=MACOS_AX_PROVIDER,
++                    provider_generation=1,
++                    provider_identity="ax:123:7:window",
++                    native_surface_identity=native_surface_identity,
++                    pid=123,
++                    process_generation=7,
++                ),
++                1_000,
++            )
++
++        self.assertIs(resolve(identities[0]), window_a)
++        self.assertIs(resolve(identities[1]), window_b)
++        # The shared identifier names two windows, so it must not pick one.
++        with self.assertRaises(MacAxNativeError) as caught:
++            resolve("identifier:shared-identifier")
++        self.assertEqual(caught.exception.code, AxWorkerErrorCode.ROOT_NOT_FOUND)
++
+     def test_authorization_controls_readiness_and_native_commands(self):
+         worker, backend = worker_for(ax_element("AXApplication"), trusted=False)
+         probe = worker.send(

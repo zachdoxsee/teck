@@ -1,0 +1,26 @@
+diff --git a/controllers/computer_controller/platforms/macos/semantic.py b/controllers/computer_controller/platforms/macos/semantic.py
+index a48c3774d51c160417614a4beb857aaba547587e..63bba305abc9a1e3e18fc48a1cee43fd318cee24 100644
+--- a/controllers/computer_controller/platforms/macos/semantic.py
++++ b/controllers/computer_controller/platforms/macos/semantic.py
+@@ -2125,7 +2125,7 @@ _ROLE_MAP = {
+     "AXCheckBox": "checkbox",
+     "AXRadioButton": "radio_button",
+     "AXTextField": "textbox",
+-    "AXTextArea": "textbox",
++    "AXTextArea": "textarea",
+     "AXSecureTextField": "textbox",
+     "AXStaticText": "text",
+     "AXLink": "link",
+diff --git a/controllers/computer_controller/tests/test_macos_semantic_provider.py b/controllers/computer_controller/tests/test_macos_semantic_provider.py
+index 7652c10ac59591ea229703cd95af384ec7f77638..8c8083ceeb64f8e260fbb0666b03a619ac2b4e8e 100644
+--- a/controllers/computer_controller/tests/test_macos_semantic_provider.py
++++ b/controllers/computer_controller/tests/test_macos_semantic_provider.py
+@@ -960,6 +960,8 @@ class MacAxSemanticProviderTests(unittest.TestCase):
+         role_cases = (
+             ("AXButton", "button"),
+             ("AXTextField", "textbox"),
++            ("AXTextArea", "textarea"),
++            ("AXSecureTextField", "textbox"),
+             ("AXMenuItem", "menu_item"),
+             ("AXTable", "table"),
+             ("AXList", "list"),

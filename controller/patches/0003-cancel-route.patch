@@ -1,0 +1,899 @@
+diff --git a/controllers/computer_controller/api/action_routes.py b/controllers/computer_controller/api/action_routes.py
+index 8642f53915231312073ef0f30f3f45fa881b07bf..05a6f873f988bfe45a8163c208bd4876a321fe59 100644
+--- a/controllers/computer_controller/api/action_routes.py
++++ b/controllers/computer_controller/api/action_routes.py
+@@ -6,15 +6,18 @@ from typing import Annotated
+ 
+ from fastapi import APIRouter, Depends, Request
+ from fastapi.responses import JSONResponse
++from pydantic import Field
+ 
+ from computer_controller.api.context import (
+     request_auth,
+     request_cancellation,
++    require_any_scope,
+     require_scope,
+ )
+ from computer_controller.api.json_body import strict_body_openapi, strict_json_body
+ from computer_controller.api.responses import ERROR_RESPONSES
+ from computer_controller.contracts.actions import ActionTransactionRequest
++from computer_controller.contracts.base import StrictModel
+ from computer_controller.contracts.envelopes import ErrorEnvelope, SuccessEnvelope
+ from computer_controller.contracts.execution import (
+     CoordinatorCompleted,
+@@ -41,6 +44,10 @@ from computer_controller.services.canonical_adapters import (
+ router = APIRouter(tags=["actions"])
+ 
+ 
++class ActionCancellationData(StrictModel):
++    cancelled: Annotated[int, Field(ge=0)]
++
++
+ def _request_id(request: Request) -> str:
+     return request.state.request_id
+ 
+@@ -61,14 +68,21 @@ def _submit(
+ ):
+     _require_action_scope(http_request, request)
+     request_id = _request_id(http_request)
+-    result = http_request.app.state.mutation_service.submit(
+-        request,
+-        auth=request_auth(http_request),
+-        request_id=request_id,
+-        trace_id=request_id,
+-        cancellation=request_cancellation(http_request),
+-        route=route,
+-    )
++    auth = request_auth(http_request)
++    cancellation = request_cancellation(http_request)
++    active_cancellations = http_request.app.state.active_cancellations
++    active_cancellations.add(auth.principal_hash, cancellation)
++    try:
++        result = http_request.app.state.mutation_service.submit(
++            request,
++            auth=auth,
++            request_id=request_id,
++            trace_id=request_id,
++            cancellation=cancellation,
++            route=route,
++        )
++    finally:
++        active_cancellations.remove(auth.principal_hash, cancellation)
+     if isinstance(result, CoordinatorCompleted):
+         envelope = SuccessEnvelope[ActionTransactionData](
+             ok=True,
+@@ -113,6 +127,33 @@ def action_transaction(
+     return _submit(http_request, request, "/actions")
+ 
+ 
++@router.post(
++    "/actions/cancel",
++    response_model=SuccessEnvelope[ActionCancellationData],
++    responses=ERROR_RESPONSES,
++)
++async def cancel_actions(http_request: Request):
++    # Run on the event loop: the worker threads may all be busy with actions.
++    auth = require_any_scope(
++        http_request, {"computer.act.semantic", "computer.act.visual"}
++    )
++    request_id = _request_id(http_request)
++    envelope = SuccessEnvelope[ActionCancellationData](
++        ok=True,
++        request_id=request_id,
++        data=ActionCancellationData(
++            cancelled=http_request.app.state.active_cancellations.cancel(
++                auth.principal_hash
++            )
++        ),
++        warnings=[],
++    )
++    return JSONResponse(
++        content=envelope.to_wire(),
++        headers={"X-Request-Id": request_id},
++    )
++
++
+ def _adapter(http_request: Request, request, route: str):
+     canonical = canonical_action_transaction(request)
+     return _submit(http_request, canonical, route)
+diff --git a/controllers/computer_controller/api/context.py b/controllers/computer_controller/api/context.py
+index 6b816b55164565183c5564e8dd626fa68d8a741b..ae784da6299d314621275f43c90485d041ffe86a 100644
+--- a/controllers/computer_controller/api/context.py
++++ b/controllers/computer_controller/api/context.py
+@@ -34,6 +34,34 @@ class RequestCancellation:
+             raise TimeoutError("absolute request deadline exceeded")
+ 
+ 
++class ActiveCancellations:
++    """Index the running actions of each principal so they can be cancelled."""
++
++    def __init__(self) -> None:
++        self._lock = threading.Lock()
++        self._active: dict[str, set[RequestCancellation]] = {}
++
++    def add(self, principal_hash: str, cancellation: RequestCancellation) -> None:
++        with self._lock:
++            self._active.setdefault(principal_hash, set()).add(cancellation)
++
++    def remove(self, principal_hash: str, cancellation: RequestCancellation) -> None:
++        with self._lock:
++            active = self._active.get(principal_hash)
++            if active is None:
++                return
++            active.discard(cancellation)
++            if not active:
++                del self._active[principal_hash]
++
++    def cancel(self, principal_hash: str) -> int:
++        with self._lock:
++            active = self._active.get(principal_hash, set())
++            for cancellation in active:
++                cancellation.cancel()
++            return len(active)
++
++
+ def request_auth(request: Request) -> AuthContext:
+     return AuthContext.model_validate(request.state.auth)
+ 
+@@ -54,7 +82,7 @@ def require_any_scope(request: Request, scopes: set[str]) -> AuthContext:
+     if not scopes.intersection(auth.scopes):
+         raise ApiError(
+             ErrorCode.SCOPE_REQUIRED,
+-            "The bearer credential lacks an observation scope for this route.",
++            "The bearer credential lacks a required scope for this route.",
+             {"required_scope": "|".join(sorted(scopes))},
+         )
+     return auth
+@@ -68,6 +96,7 @@ def request_cancellation(request: Request) -> RequestCancellation:
+ 
+ 
+ __all__ = [
++    "ActiveCancellations",
+     "RequestCancellation",
+     "request_auth",
+     "request_cancellation",
+diff --git a/controllers/computer_controller/main.py b/controllers/computer_controller/main.py
+index f20ac674914455b38502ad70807c4bf440c80820..cacbced23c62a5d1e3139b7f35de92c6d8e3678f 100644
+--- a/controllers/computer_controller/main.py
++++ b/controllers/computer_controller/main.py
+@@ -7,6 +7,7 @@ from fastapi import FastAPI
+ from computer_controller import __version__
+ from computer_controller.api.auth import bearer_admission, install_bearer_openapi
+ from computer_controller.api.action_routes import router as action_router
++from computer_controller.api.context import ActiveCancellations
+ from computer_controller.api.health_routes import router as health_router
+ from computer_controller.api.diagnostic_routes import router as diagnostic_router
+ from computer_controller.api.read_routes import router as read_router
+@@ -23,6 +24,7 @@ app = FastAPI(
+     openapi_version="3.1.0",
+     lifespan=lifespan,
+ )
++app.state.active_cancellations = ActiveCancellations()
+ app.middleware("http")(bearer_admission)
+ app.include_router(health_router)
+ app.include_router(diagnostic_router)
+diff --git a/controllers/computer_controller/services/coordinator.py b/controllers/computer_controller/services/coordinator.py
+index 8773974fffbd6354cdcb639a1da2a9344d07f871..185aeeff6a83703c5e7158e10db5505179833ed4 100644
+--- a/controllers/computer_controller/services/coordinator.py
++++ b/controllers/computer_controller/services/coordinator.py
+@@ -92,6 +92,7 @@ from computer_controller.contracts.stores import (
+     StateRetentionRelease,
+ )
+ from computer_controller.core.identities import OpaqueIdAuthority
++from computer_controller.core.physical_input import PhysicalInputCancelled
+ from computer_controller.core.resource_lifecycle import root_resource_key
+ from computer_controller.core.resource_keys import resource_class
+ from computer_controller.core.scheduler import (
+@@ -620,6 +621,25 @@ class ActionCoordinator:
+                             if isinstance(released, CleanupResult)
+                             else final_cleanup
+                         )
++                        if (
++                            results
++                            and _was_cancelled_holding_input(results[-1])
++                            and authoritative.status == CleanupStatus.COMPLETED
++                        ):
++                            # The adapter could not know yet; the release did.
++                            unknown = _cleanup_warning(CleanupStatus.UNKNOWN)
++                            warnings = [w for w in warnings if w != unknown]
++                            settled = {"status": CleanupStatus.COMPLETED}
++                            results[-1] = results[-1].model_copy(
++                                update={
++                                    "cleanup": results[-1].cleanup.model_copy(
++                                        update=settled
++                                    )
++                                }
++                            )
++                            final_cleanup = final_cleanup.model_copy(
++                                update=settled
++                            )
+                         final_cleanup = _combine_cleanup(
+                             final_cleanup,
+                             authoritative,
+@@ -2038,6 +2058,14 @@ def _combine_cleanup(first: CleanupResult, second: CleanupResult) -> CleanupResu
+     return CleanupResult(**values)
+ 
+ 
++def _was_cancelled_holding_input(result: ActionResult) -> bool:
++    return (
++        result.cleanup.status == CleanupStatus.UNKNOWN
++        and result.execution.native_error_category
++        == PhysicalInputCancelled.__name__
++    )
++
++
+ def _boundary_can_continue(execution: _ActionExecution) -> bool:
+     return (
+         execution.facts.status == DispatchStatus.DISPATCHED
+diff --git a/controllers/computer_controller/services/visual_commands.py b/controllers/computer_controller/services/visual_commands.py
+index 55a9dd41d4dcb65614e6792a5bdc6f1ce0babe73..71a534e5e134e306f099bcb0bba4f35dc613a315 100644
+--- a/controllers/computer_controller/services/visual_commands.py
++++ b/controllers/computer_controller/services/visual_commands.py
+@@ -38,6 +38,7 @@ from computer_controller.contracts.outcomes import (
+     ScrollUnit,
+ )
+ from computer_controller.contracts.scalars import Lane, MouseButton, RootId, Timestamp
++from computer_controller.core.physical_input import PhysicalInputCancelled
+ from computer_controller.core.visual_transforms import ResolvedVisualPoint
+ 
+ 
+@@ -294,6 +295,9 @@ def _dispatch_status(result: AdapterDispatchResult) -> DispatchStatus:
+         return DispatchStatus.NOT_DISPATCHED
+     if not result.call_returned or result.provider_accepted is None:
+         return DispatchStatus.UNKNOWN
++    if result.native_error_category == PhysicalInputCancelled.__name__:
++        # Every event sent so far was accepted, but the action stopped early.
++        return DispatchStatus.UNKNOWN
+     if result.provider_accepted:
+         return DispatchStatus.DISPATCHED
+     return DispatchStatus.NOT_DISPATCHED
+diff --git a/controllers/computer_controller/tests/fixtures/contracts/v1/openapi.json b/controllers/computer_controller/tests/fixtures/contracts/v1/openapi.json
+index d7589c0a06a049e83037466e4f81535c72b72b92..ff7291b14bfadd5a4dc65362aab084830f9b4b37 100644
+--- a/controllers/computer_controller/tests/fixtures/contracts/v1/openapi.json
++++ b/controllers/computer_controller/tests/fixtures/contracts/v1/openapi.json
+@@ -375,6 +375,21 @@
+         "title": "AccessibilityDiagnosticsData",
+         "type": "object"
+       },
++      "ActionCancellationData": {
++        "additionalProperties": false,
++        "properties": {
++          "cancelled": {
++            "minimum": 0.0,
++            "title": "Cancelled",
++            "type": "integer"
++          }
++        },
++        "required": [
++          "cancelled"
++        ],
++        "title": "ActionCancellationData",
++        "type": "object"
++      },
+       "ActionResult": {
+         "additionalProperties": false,
+         "properties": {
+@@ -8801,6 +8816,42 @@
+         "title": "SuccessEnvelope[AccessibilityDiagnosticsData]",
+         "type": "object"
+       },
++      "SuccessEnvelope_ActionCancellationData_": {
++        "additionalProperties": false,
++        "properties": {
++          "data": {
++            "$ref": "#/components/schemas/ActionCancellationData"
++          },
++          "ok": {
++            "const": true,
++            "title": "Ok",
++            "type": "boolean"
++          },
++          "request_id": {
++            "maxLength": 128,
++            "minLength": 8,
++            "pattern": "^req_[A-Za-z0-9_-]{4,124}$",
++            "title": "Request Id",
++            "type": "string"
++          },
++          "warnings": {
++            "items": {
++              "$ref": "#/components/schemas/WarningObject"
++            },
++            "maxItems": 100,
++            "title": "Warnings",
++            "type": "array"
++          }
++        },
++        "required": [
++          "ok",
++          "request_id",
++          "data",
++          "warnings"
++        ],
++        "title": "SuccessEnvelope[ActionCancellationData]",
++        "type": "object"
++      },
+       "SuccessEnvelope_ActionTransactionData_": {
+         "additionalProperties": false,
+         "properties": {
+@@ -12499,6 +12550,162 @@
+         ]
+       }
+     },
++    "/actions/cancel": {
++      "post": {
++        "operationId": "cancel_actions_actions_cancel_post",
++        "responses": {
++          "200": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SuccessEnvelope_ActionCancellationData_"
++                }
++              }
++            },
++            "description": "Successful Response"
++          },
++          "400": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Bad Request"
++          },
++          "401": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Unauthorized"
++          },
++          "403": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Forbidden"
++          },
++          "404": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Not Found"
++          },
++          "409": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Conflict"
++          },
++          "410": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Gone"
++          },
++          "413": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Request Entity Too Large"
++          },
++          "415": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Unsupported Media Type"
++          },
++          "422": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Unprocessable Entity"
++          },
++          "429": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Too Many Requests"
++          },
++          "500": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Internal Server Error"
++          },
++          "503": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Service Unavailable"
++          },
++          "504": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ErrorEnvelope"
++                }
++              }
++            },
++            "description": "Gateway Timeout"
++          }
++        },
++        "security": [
++          {
++            "BearerAuth": []
++          }
++        ],
++        "summary": "Cancel Actions",
++        "tags": [
++          "actions"
++        ]
++      }
++    },
+     "/artifacts/{artifact_id}": {
+       "get": {
+         "operationId": "artifact_artifacts__artifact_id__get",
+diff --git a/controllers/computer_controller/tests/test_contract_openapi.py b/controllers/computer_controller/tests/test_contract_openapi.py
+index 5254f188572fa422712f50e20d9ec36990a3179b..cc5dcd2393062c8329d0101e150dd70e660c78eb 100644
+--- a/controllers/computer_controller/tests/test_contract_openapi.py
++++ b/controllers/computer_controller/tests/test_contract_openapi.py
+@@ -66,6 +66,7 @@ class ContractOpenApiTests(unittest.TestCase):
+             "/accessibility/inspect",
+             "/accessibility/read-text",
+             "/actions",
++            "/actions/cancel",
+             "/accessibility/action",
+             "/mouse/click",
+             "/mouse/moveTo",
+diff --git a/controllers/computer_controller/tests/test_http_surface.py b/controllers/computer_controller/tests/test_http_surface.py
+index 0eb46f57c57330bb5feda1bcec01ce05cc49947c..27aa1c6897ef82af42945329664d8e06a05d2723 100644
+--- a/controllers/computer_controller/tests/test_http_surface.py
++++ b/controllers/computer_controller/tests/test_http_surface.py
+@@ -3,7 +3,10 @@ import hashlib
+ import json
+ import os
+ import tempfile
++import threading
++import time
+ import unittest
++from concurrent.futures import ThreadPoolExecutor
+ from datetime import datetime, timedelta, timezone
+ from pathlib import Path
+ from unittest import mock
+@@ -12,9 +15,12 @@ from fastapi.testclient import TestClient
+ 
+ from computer_controller.contracts.adapters import (
+     AdapterEnumerateRootsResult,
++    AdapterFocusPreflightFacts,
+     AdapterPlatform,
++    AdapterVisualPreflightResult,
+ )
+ from computer_controller.contracts.base import UNSET
++from computer_controller.contracts.config import RuntimeConfig
+ from computer_controller.contracts.errors import ErrorCode, build_error
+ from computer_controller.contracts.execution import (
+     CoordinatorCompleted,
+@@ -45,21 +51,60 @@ from computer_controller.contracts.states import (
+     SemanticObserveRequest,
+     VisualCaptureQuery,
+ )
++from computer_controller.contracts.stores import StateStorePut
++from computer_controller.contracts.testing import (
++    RecordingRootRegistry,
++    RecordingVisualAdapter,
++)
+ from computer_controller.contracts.testing.builders import (
+     build_outcome,
+     build_root,
+     build_root_record,
+ )
+ from computer_controller.core.identities import identity_authority
++from computer_controller.core.physical_input import PhysicalInputAuthority
++from computer_controller.core.reconciler import StrictReconciler
++from computer_controller.core.root_registry import SystemClock
++from computer_controller.core.scheduler import BoundedResourceScheduler
++from computer_controller.core.states import StateStoreLimits, VisualStateStore
++from computer_controller.platforms.macos.native import (
++    MacPermissionSnapshot,
++    MacVisualNative,
++)
++from computer_controller.platforms.macos.visual import (
++    MACOS_PROVIDER,
++    MacVisualAdapter,
++)
+ from computer_controller.services.canonical_adapters import canonical_action_transaction
++from computer_controller.services.coordinator import (
++    ActionCoordinator,
++    VisualExecutionBinding,
++)
+ from computer_controller.services.http_surface import (
+     HttpCapabilityUnavailable,
+     HttpRootNotFound,
+     HttpSurfaceRefusal,
+     Phase1HttpApplicationService,
+ )
++from computer_controller.services.input_controller import (
++    MacQuartzInputExecutor,
++    _MacQuartzBackend,
++)
+ from computer_controller.services.root_discovery import RootNotFoundError
++from computer_controller.services.successors import BasicSuccessorService
++from computer_controller.services.visual_preflight import VisualPreflightService
+ from computer_controller.main import app
++from computer_controller.tests.test_coordinator import VisualSuccessorCapture
++from computer_controller.tests.test_macos_visual_adapter import (
++    FakeMacApi,
++    FakeQuartz,
++)
++from computer_controller.tests.test_reconciler import (
++    DESKTOP_KEY,
++    ROOT_KEY,
++    ReconcilerFixture,
++    visual_snapshot,
++)
+ 
+ 
+ SERVICE_ROOT = Path(__file__).resolve().parents[1]
+@@ -940,6 +985,304 @@ class HttpAdmissionTests(unittest.TestCase):
+         self.assertEqual(response.json()["error"]["code"], "scope_required")
+ 
+ 
++class _KeyboardMutationService:
++    """The real coordinator, scheduler and Quartz executor on a fake backend."""
++
++    def __init__(self, on_post=None):
++        with mock.patch(
++            "computer_controller.tests.test_reconciler.ManualClock", SystemClock
++        ):
++            fixture = ReconcilerFixture(Lane.VISUAL)
++        self._principal_hash = fixture.record.principal_hash
++        header = fixture.record.header.model_copy(
++            update={
++                "expires_at": (
++                    datetime.now(timezone.utc) + timedelta(minutes=5)
++                ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
++            }
++        )
++        record = fixture.record.model_copy(update={"header": header})
++        self.state_id = header.state_id
++        store = VisualStateStore(
++            service_instance_id=fixture.service_instance_id,
++            clock=fixture.clock,
++            limits=StateStoreLimits(
++                ttl_ms=600_000, global_count=8, bytes_max=8_000_000
++            ),
++        )
++        store.put(StateStorePut(record=record))
++        self.input_authority = PhysicalInputAuthority()
++        scheduler = BoundedResourceScheduler(
++            clock=fixture.clock,
++            physical_input=self.input_authority,
++            pending_global_max=8,
++            pending_owner_max=4,
++            pending_resource_max=4,
++            resource_entries_max=16,
++        )
++        scheduler.register_resource(
++            ROOT_KEY, fixture.root.descriptor.root_id, record.principal_hash
++        )
++        scheduler.register_resource(DESKTOP_KEY, "desktop_action_cancellation")
++        self.typing = threading.Event()
++        self.last_post_at = None
++
++        def record_post(count, event):
++            self.last_post_at = time.monotonic()
++            if on_post is not None:
++                on_post(count, event)
++            if count == 10:  # The fifth key is up and the interval begins.
++                self.typing.set()
++
++        self.quartz = FakeQuartz(on_post=record_post)
++        native_api = FakeMacApi()
++        native_api.permission = MacPermissionSnapshot(True, True, True, True)
++        mac = MacVisualAdapter(
++            native=MacVisualNative(native_api),
++            scheduler=scheduler,
++            input_executor=MacQuartzInputExecutor(
++                backend=_MacQuartzBackend(quartz=self.quartz)
++            ),
++        )
++
++        def dispatch_keyboard(request):
++            context = request.context.model_copy(
++                update={
++                    "platform": AdapterPlatform.MACOS,
++                    "provider": MACOS_PROVIDER,
++                }
++            )
++            result = mac.dispatch_keyboard(
++                request.model_copy(update={"context": context})
++            )
++            return result.model_copy(
++                update={"path_name": "synthetic:synthetic-keyboard:type_text"}
++            )
++
++        def preflight_visual(request):
++            root_id = request.target.root.descriptor.root_id
++            return AdapterVisualPreflightResult(
++                facts=AdapterFocusPreflightFacts(
++                    kind="focus",
++                    root_exists=True,
++                    focus_root_id=root_id,
++                    active_root_id=root_id,
++                    observed_at=fixture.clock.wall_timestamp(),
++                )
++            )
++
++        adapter = RecordingVisualAdapter(
++            capabilities=visual_snapshot().capabilities,
++            preflight_visual=preflight_visual,
++            dispatch_keyboard=dispatch_keyboard,
++        )
++        self._coordinator = ActionCoordinator(
++            reconciler=StrictReconciler(
++                semantic_state_store=fixture.semantic_store,
++                visual_state_store=store,
++                root_registry=RecordingRootRegistry(lookup=fixture.root),
++                scheduler=scheduler,
++                identities=fixture.identities,
++                clock=fixture.clock,
++                visual=visual_snapshot(),
++            ),
++            scheduler=scheduler,
++            semantic_state_store=fixture.semantic_store,
++            visual_state_store=store,
++            identities=fixture.identities,
++            clock=fixture.clock,
++            successors=BasicSuccessorService(
++                clock=fixture.clock,
++                semantic_state_store=fixture.semantic_store,
++                visual_state_store=store,
++                visual_capture=VisualSuccessorCapture(
++                    record, fixture.clock, store=store
++                ),
++            ),
++            visual=VisualExecutionBinding(
++                provider="synthetic",
++                platform=AdapterPlatform.MACOS,
++                adapter=adapter,
++                preflight=VisualPreflightService(
++                    adapter=adapter, config=RuntimeConfig()
++                ),
++            ),
++        )
++
++    def submit(self, request, *, auth, **kwargs):
++        # The fixture's state belongs to its own synthetic principal.
++        auth = auth.model_copy(update={"principal_hash": self._principal_hash})
++        return self._coordinator.submit(request, auth=auth, **kwargs)
++
++    def held_keys(self):
++        held = 0
++        for event in self.quartz.posts:
++            held += 1 if event["down"] else -1
++        return held
++
++
++class ActionCancellationTests(unittest.TestCase):
++    setUp = HttpAdmissionTests.setUp
++    tearDown = HttpAdmissionTests.tearDown
++
++    @staticmethod
++    def _cancel(client, token="full-token"):
++        return client.post(
++            "/actions/cancel",
++            headers={
++                "Authorization": f"Bearer {token}",
++                "Content-Type": "application/json",
++            },
++        )
++
++    @staticmethod
++    def _type(client, service, text="a" * 500):
++        return client.post(
++            "/actions",
++            headers={"Authorization": "Bearer full-token"},
++            json={
++                "state_id": service.state_id,
++                "actions": [
++                    {
++                        "action": "type_text",
++                        "target": FOCUSED,
++                        "text": text,
++                        "interval_ms": 20,
++                    }
++                ],
++            },
++        )
++
++    def _assert_honest_partial_result(self, service, response):
++        self.assertEqual(response.status_code, 200)
++        result = response.json()["data"]["results"][0]
++        self.assertGreater(len(service.quartz.posts), 0)
++        self.assertLess(len(service.quartz.posts), 1_000)
++        execution = result["execution"]
++        self.assertFalse(result["dispatched"])
++        self.assertEqual(execution["status"], "unknown")
++        self.assertTrue(execution["native_call_started"])
++        self.assertEqual(
++            execution["native_error_category"], "PhysicalInputCancelled"
++        )
++        self.assertLessEqual(
++            execution["emitted_event_count"], len(service.quartz.posts)
++        )
++        self.assertGreater(execution["emitted_event_count"], 0)
++        self.assertIn(result["cleanup"]["status"], {"completed", "not_needed"})
++        self.assertEqual(service.held_keys(), 0)
++        self.assertFalse(service.input_authority.status()["owner_present"])
++        return result
++
++    def test_cancel_stops_running_text_and_releases_input(self):
++        with TestClient(app) as client, ThreadPoolExecutor(1) as executor:
++            service = _KeyboardMutationService()
++            client.app.state.mutation_service = service
++            action = executor.submit(self._type, client, service)
++            self.assertTrue(service.typing.wait(5))
++            cancelled_at = time.monotonic()
++            cancelled = self._cancel(client)
++            response = action.result(timeout=5)
++            after = self._cancel(client)
++
++        self.assertEqual(cancelled.status_code, 200)
++        self.assertTrue(cancelled.json()["ok"])
++        self.assertEqual(cancelled.json()["data"], {"cancelled": 1})
++        self.assertLess(service.last_post_at - cancelled_at, 0.25)
++        self._assert_honest_partial_result(service, response)
++        self.assertEqual(after.json()["data"], {"cancelled": 0})
++
++    def test_cancel_during_a_key_press_releases_the_held_key(self):
++        cancelled = []
++
++        def cancel_after_key_down(count, event):
++            if count == 5:
++                self.assertTrue(event["down"])
++                cancelled.append(self._cancel(client).json()["data"])
++
++        with TestClient(app) as client:
++            service = _KeyboardMutationService(on_post=cancel_after_key_down)
++            client.app.state.mutation_service = service
++            response = self._type(client, service)
++
++        self.assertEqual(cancelled, [{"cancelled": 1}])
++        # The third key goes down, and only its release follows.
++        self.assertEqual(len(service.quartz.posts), 6)
++        result = self._assert_honest_partial_result(service, response)
++        self.assertEqual(result["cleanup"]["released_keys"], ["text_key"])
++        self.assertNotIn(
++            "cleanup_incomplete",
++            {warning["code"] for warning in response.json()["warnings"]},
++        )
++
++    def test_cancel_reports_a_key_that_could_not_be_released(self):
++        def cancel_then_fail(count, event):
++            if count == 5:
++                self._cancel(client)
++            elif count > 5:
++                raise RuntimeError("synthetic release fault")
++
++        with TestClient(app) as client:
++            service = _KeyboardMutationService(on_post=cancel_then_fail)
++            client.app.state.mutation_service = service
++            response = self._type(client, service)
++
++        result = response.json()["data"]["results"][0]
++        self.assertEqual(result["execution"]["status"], "unknown")
++        self.assertNotIn(result["cleanup"]["status"], {"completed", "not_needed"})
++        self.assertIn(
++            "cleanup_incomplete",
++            {warning["code"] for warning in response.json()["warnings"]},
++        )
++
++    def test_cancel_from_another_credential_leaves_the_action_running(self):
++        text = "a" * 20
++        with TestClient(app) as client, ThreadPoolExecutor(1) as executor:
++            service = _KeyboardMutationService()
++            client.app.state.mutation_service = service
++            action = executor.submit(self._type, client, service, text)
++            self.assertTrue(service.typing.wait(5))
++            cancelled = self._cancel(client, token="other-token")
++            still_running = not action.done()
++            response = action.result(timeout=5)
++
++        self.assertEqual(cancelled.json()["data"], {"cancelled": 0})
++        self.assertTrue(still_running)
++        self.assertEqual(len(service.quartz.posts), 2 * len(text))
++        result = response.json()["data"]["results"][0]
++        self.assertTrue(result["dispatched"])
++        self.assertNotIn("native_error_category", result["execution"])
++
++    def test_cancel_with_nothing_running_reports_zero(self):
++        with TestClient(app) as client:
++            response = self._cancel(client)
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.json()["data"], {"cancelled": 0})
++
++    def test_cancel_requires_an_action_scope(self):
++        self.token_file.write_text(
++            "observe-token\tcomputer.observe.visual\n", encoding="utf-8"
++        )
++        with TestClient(app) as client:
++            response = self._cancel(client, token="observe-token")
++        self.assertEqual(response.status_code, 403)
++        self.assertEqual(response.json()["error"]["code"], "scope_required")
++
++    def test_failed_action_is_no_longer_registered(self):
++        service = mock.Mock()
++        service.submit.side_effect = RuntimeError("synthetic mutation fault")
++        with TestClient(app, raise_server_exceptions=False) as client:
++            client.app.state.mutation_service = service
++            failed = client.post(
++                "/mouse/click",
++                headers={"Authorization": "Bearer full-token"},
++                json={"state_id": STATE_ID, "target": VISUAL},
++            )
++            response = self._cancel(client)
++        self.assertEqual(failed.status_code, 500)
++        self.assertEqual(response.json()["data"], {"cancelled": 0})
++
++
+ def _principal_hash(token: str) -> str:
+     fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+     return identity_authority.principal_hash(f"bearer:{fingerprint}")
+diff --git a/controllers/computer_controller/tests/test_service_isolation.py b/controllers/computer_controller/tests/test_service_isolation.py
+index 4561e5e435b69736abf604364421f1082e2b18ee..bc3634419e0e4f8418e2d120ec5d88926f9f9eac 100644
+--- a/controllers/computer_controller/tests/test_service_isolation.py
++++ b/controllers/computer_controller/tests/test_service_isolation.py
+@@ -408,6 +408,7 @@ class ProductionSurfaceTests(unittest.TestCase):
+                 "/accessibility/inspect",
+                 "/accessibility/read-text",
+                 "/actions",
++                "/actions/cancel",
+                 "/accessibility/action",
+                 "/mouse/click",
+                 "/mouse/moveTo",

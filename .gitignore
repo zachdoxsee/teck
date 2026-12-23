@@ -3,6 +3,7 @@ build/
 .build/
 controller/noca/
 controller/venv/
+controller/.setup.*/
 .env*
 *.pem
 .superpowers/
