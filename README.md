@@ -31,4 +31,4 @@ Tecc will bundle [NVIDIA NOCA](https://github.com/NVIDIA/NOCA) (Apache-2.0) to c
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Tecc is Apache-2.0. See [LICENSE](LICENSE). It uses and patches NVIDIA NOCA, whose license and notices are in [licenses/noca/](licenses/noca/).

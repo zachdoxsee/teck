@@ -11,6 +11,8 @@ bin="$(swift build --package-path "$root" -c release --show-bin-path)"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Tecc" "$app/Contents/MacOS/Tecc"
+cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
+cp -R "$root/licenses" "$app/Contents/Resources/licenses"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
