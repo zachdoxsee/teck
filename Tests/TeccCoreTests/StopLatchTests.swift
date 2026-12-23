@@ -1,0 +1,202 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import TeccCore
+
+/// Records what `onStop` saw.
+private final class Recorder: Sendable {
+    let reasons = Mutex<[StopReason]>([])
+    let latch = Mutex<StopLatch?>(nil)
+    let stoppedInCallback = Mutex<[Bool]>([])
+
+    func makeLatch() -> StopLatch {
+        StopLatch { reason in self.reasons.withLock { $0.append(reason) } }
+    }
+
+    var seen: [StopReason] { reasons.withLock { $0 } }
+}
+
+struct StopLatchTests {
+    // MARK: - Latch
+
+    @Test func newLatchIsNotStopped() {
+        let recorder = Recorder()
+        #expect(!recorder.makeLatch().isStopped)
+        #expect(recorder.seen.isEmpty)
+    }
+
+    @Test func repeatedStopsRunOnStopOnce() {
+        let recorder = Recorder()
+        let latch = recorder.makeLatch()
+        latch.stop(.mouseMoved)
+        latch.stop(.button)
+        latch.stop(.mouseMoved)
+        #expect(latch.isStopped)
+        #expect(recorder.seen == [.mouseMoved])
+    }
+
+    @Test func onlyResumeByUserClearsIt() {
+        let recorder = Recorder()
+        let latch = recorder.makeLatch()
+        latch.stop(.doubleEscape)
+        latch.stop(.connectionLost)
+        #expect(latch.isStopped)
+        latch.resumeByUser()
+        #expect(!latch.isStopped)
+        latch.stop(.button)
+        #expect(latch.isStopped)
+        #expect(recorder.seen == [.doubleEscape, .button])
+    }
+
+    @Test func stopsFromManyThreadsRunOnStopOnce() {
+        for _ in 0..<50 {
+            let recorder = Recorder()
+            let latch = recorder.makeLatch()
+            DispatchQueue.concurrentPerform(iterations: 200) { _ in latch.stop(.button) }
+            #expect(recorder.seen == [.button])
+        }
+    }
+
+    @Test func callbackSeesStoppedAndMayCallStopAgain() {
+        let recorder = Recorder()
+        let latch = StopLatch { reason in
+            recorder.reasons.withLock { $0.append(reason) }
+            guard let latch = recorder.latch.withLock({ $0 }) else { return }
+            recorder.stoppedInCallback.withLock { $0.append(latch.isStopped) }
+            latch.stop(.button)
+        }
+        recorder.latch.withLock { $0 = latch }
+        latch.stop(.mouseMoved)
+        #expect(recorder.seen == [.mouseMoved])
+        #expect(recorder.stoppedInCallback.withLock { $0 } == [true])
+        recorder.latch.withLock { $0 = nil }
+    }
+
+    // MARK: - Mouse
+
+    @Test func eightPointsWithinTheWindowStops() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 8, dy: 0, sourcePID: 0, at: 1) == .mouseMoved)
+    }
+
+    @Test func smallStepsAddUp() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 3, dy: 0, sourcePID: 0, at: 1.00) == nil)
+        #expect(detector.mouse(dx: 0, dy: -3, sourcePID: 0, at: 1.05) == nil)
+        #expect(detector.mouse(dx: -2, dy: 0, sourcePID: 0, at: 1.10) == .mouseMoved)
+    }
+
+    @Test func distanceIsTheLengthOfEachStep() {
+        var detector = HumanInputDetector()
+        // A 3-4-5 step, then 3 more, is 8. Back and forth still counts.
+        #expect(detector.mouse(dx: 3, dy: 4, sourcePID: 0, at: 1) == nil)
+        #expect(detector.mouse(dx: -3, dy: 0, sourcePID: 0, at: 1.1) == .mouseMoved)
+    }
+
+    @Test func threePointsDoNotStop() {
+        var detector = HumanInputDetector()
+        for step in 0..<3 {
+            #expect(detector.mouse(dx: 1, dy: 0, sourcePID: 0, at: 1 + Double(step) * 0.01) == nil)
+        }
+    }
+
+    @Test func slowDriftDoesNotAddUp() {
+        var detector = HumanInputDetector()
+        for step in 0..<100 {
+            #expect(detector.mouse(dx: 3, dy: 0, sourcePID: 0, at: Double(step) * 0.15) == nil)
+        }
+    }
+
+    @Test func windowSlides() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 6, dy: 0, sourcePID: 0, at: 1.00) == nil)
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.15) == .mouseMoved)
+        var later = HumanInputDetector()
+        #expect(later.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.00) == nil)
+        #expect(later.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.25) == nil)
+    }
+
+    @Test func syntheticMovementNeverStops() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 500, dy: 500, sourcePID: 4242, at: 1) == nil)
+        #expect(detector.mouse(dx: 500, dy: 0, sourcePID: -1, at: 1) == nil)
+    }
+
+    @Test func syntheticMovementNeitherCountsNorResets() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.00) == nil)
+        #expect(detector.mouse(dx: 100, dy: 0, sourcePID: 4242, at: 1.05) == nil)
+        // A synthetic timestamp far away must not empty the window.
+        #expect(detector.mouse(dx: 1, dy: 0, sourcePID: 4242, at: 9) == nil)
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.10) == .mouseMoved)
+    }
+
+    @Test func equalTimestampsAddUp() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1) == nil)
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1) == .mouseMoved)
+    }
+
+    @Test func timeGoingFarBackwardsDoesNotKeepOldMovement() {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 100) == nil)
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1) == nil)
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.1) == .mouseMoved)
+    }
+
+    @Test(arguments: [Double.nan, .infinity, -.infinity])
+    func nonFiniteDeltasAreIgnored(bad: Double) {
+        var detector = HumanInputDetector()
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1) == nil)
+        #expect(detector.mouse(dx: bad, dy: 0, sourcePID: 0, at: 1.01) == nil)
+        #expect(detector.mouse(dx: 0, dy: bad, sourcePID: 0, at: 1.02) == nil)
+        #expect(detector.mouse(dx: 4, dy: 0, sourcePID: 0, at: 1.03) == .mouseMoved)
+    }
+
+    @Test func zeroDeltasDoNothing() {
+        var detector = HumanInputDetector()
+        for _ in 0..<100 {
+            #expect(detector.mouse(dx: 0, dy: 0, sourcePID: 0, at: 1) == nil)
+        }
+    }
+
+    // MARK: - Escape
+
+    @Test(arguments: [0, 0.2, 0.5])
+    func twoEscapesWithinHalfASecondStop(gap: Double) {
+        var detector = HumanInputDetector()
+        #expect(detector.escape(sourcePID: 0, at: 10) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 10 + gap) == .doubleEscape)
+    }
+
+    @Test func escapesNineHundredMillisecondsApartDoNotStop() {
+        var detector = HumanInputDetector()
+        #expect(detector.escape(sourcePID: 0, at: 10) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 10.9) == nil)
+        // The late press starts a new pair.
+        #expect(detector.escape(sourcePID: 0, at: 11.1) == .doubleEscape)
+    }
+
+    @Test func thirdEscapeStartsANewPair() {
+        var detector = HumanInputDetector()
+        #expect(detector.escape(sourcePID: 0, at: 10) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 10.1) == .doubleEscape)
+        #expect(detector.escape(sourcePID: 0, at: 10.2) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 10.3) == .doubleEscape)
+    }
+
+    @Test func syntheticEscapeNeitherCountsNorBreaksAPair() {
+        var detector = HumanInputDetector()
+        #expect(detector.escape(sourcePID: 4242, at: 10) == nil)
+        #expect(detector.escape(sourcePID: 4242, at: 10.1) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 10.2) == nil)
+        #expect(detector.escape(sourcePID: 4242, at: 10.3) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 10.4) == .doubleEscape)
+    }
+
+    @Test func escapeFarBackInTimeDoesNotPair() {
+        var detector = HumanInputDetector()
+        #expect(detector.escape(sourcePID: 0, at: 100) == nil)
+        #expect(detector.escape(sourcePID: 0, at: 1) == nil)
+    }
+}

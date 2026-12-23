@@ -1,0 +1,67 @@
+import Foundation
+import Synchronization
+
+public enum StopReason: Sendable, Equatable { case mouseMoved, doubleEscape, button, connectionLost }
+
+/// The single stopped/running state. Safe to use from any thread.
+public final class StopLatch: Sendable {
+    private let stopped = Mutex(false)
+    private let onStop: @Sendable (StopReason) -> Void
+
+    public init(onStop: @escaping @Sendable (StopReason) -> Void) {
+        self.onStop = onStop
+    }
+
+    public var isStopped: Bool { stopped.withLock { $0 } }
+
+    /// Only the call that changes running to stopped runs `onStop`.
+    public func stop(_ reason: StopReason) {
+        let first = stopped.withLock { stopped in
+            if stopped { return false }
+            stopped = true
+            return true
+        }
+        // Outside the lock, so that onStop may use the latch.
+        if first { onStop(reason) }
+    }
+
+    public func resumeByUser() {
+        stopped.withLock { $0 = false }
+    }
+}
+
+/// Decides when the person at the Mac has asked Tecc to stop.
+///
+/// A `sourcePID` of 0 means hardware. Events that a program posted carry its
+/// process ID and are ignored. Times are in seconds from any steady clock.
+public struct HumanInputDetector {
+    private static let mouseWindow: TimeInterval = 0.2
+    private static let mouseDistance = 8.0
+    private static let escapeGap: TimeInterval = 0.5
+
+    private var moves: [(time: TimeInterval, distance: Double)] = []
+    private var lastEscape: TimeInterval?
+
+    public init() {}
+
+    public mutating func mouse(dx: Double, dy: Double, sourcePID: Int64, at time: TimeInterval) -> StopReason? {
+        guard sourcePID == 0 else { return nil }
+        let distance = hypot(dx, dy)
+        guard distance.isFinite else { return nil }
+        // abs: if the clock jumps back, movement from "the future" is dropped too.
+        moves.removeAll { abs(time - $0.time) > Self.mouseWindow }
+        moves.append((time, distance))
+        return moves.reduce(0) { $0 + $1.distance } >= Self.mouseDistance ? .mouseMoved : nil
+    }
+
+    /// Call once for each press of Escape, not for key repeats.
+    public mutating func escape(sourcePID: Int64, at time: TimeInterval) -> StopReason? {
+        guard sourcePID == 0 else { return nil }
+        if let last = lastEscape, abs(time - last) <= Self.escapeGap {
+            lastEscape = nil
+            return .doubleEscape
+        }
+        lastEscape = time
+        return nil
+    }
+}
