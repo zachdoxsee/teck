@@ -84,7 +84,8 @@ struct NumberedLook {
         for control in controls where !isUnnamedArea(control) {
             if control.focused {
                 groups[0].append(control)
-            } else if control.enabled, !control.actions.isEmpty || ["textbox", "textarea"].contains(control.role) {
+            } else if control.protected
+                || control.enabled && (!control.actions.isEmpty || ["textbox", "textarea"].contains(control.role)) {
                 groups[1].append(control)
             } else if ApprovalText.quoted(control.name) != nil {
                 groups[2].append(control)

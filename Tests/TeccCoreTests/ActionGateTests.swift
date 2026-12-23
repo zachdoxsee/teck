@@ -213,7 +213,6 @@ private let every: [MacAction] = [
         #expect(rig.events == steps)
     }
 
-    /// Something may have been sent, so this must not become a refusal.
     /// Whoever asked is gone, so an Allow that comes later must do nothing.
     @Test(arguments: [Event.look, .approve, .willAct])
     private func cancellingTheCallerEndsTheAction(step: Event) async {
@@ -239,6 +238,7 @@ private let every: [MacAction] = [
         #expect(heard.withLock { $0 } == ["look", "asking true", "approve", "asking false", "look", "willAct", "perform"])
     }
 
+    /// Something may have been sent, so this must not become a refusal.
     @Test func aStopDuringTheActionKeepsItsOutcome() async {
         let state = screen([control("Bold")])
         let rig = Rig(state, outcome: .unknown)

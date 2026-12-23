@@ -16,12 +16,12 @@ public enum Progress: Sendable, Equatable {
 
 public protocol ScreenSharing: Sendable {
     /// Begins sharing and returns the frames, as JPEG. Has to give up soon
-    /// after its task is cancelled, because `stop()` is only called after this
-    /// has returned.
+    /// after its task is cancelled: `stop()` waits up to 5 seconds for that.
     func start() async throws -> AsyncStream<Data>
     /// From 0-1000 in the latest frame. Nil for a point that is not shared.
     func desktopPoint(x: Int, y: Int) async -> CGPoint?
-    /// Also called when sharing did not begin.
+    /// Also called when sharing did not begin. Called while `start()` still
+    /// runs if that takes too long to give up, and again if it then succeeds.
     func stop() async
 }
 
@@ -41,6 +41,8 @@ public actor TaskRunner {
     private static let longestSilence = Duration.seconds(60)
     /// How long the model may take to go on when it is not certain that it has finished.
     private static let settling = Duration.seconds(5)
+    /// How long sharing that is still starting may take to give up.
+    private static let givingUp = Duration.seconds(5)
     private static let mostScrollSteps = 50
     private static let stoppedMessage = "The user stopped Tecc."
 
@@ -61,12 +63,15 @@ public actor TaskRunner {
     private var stopsBefore = 0
     private var tasks: [Task<Void, Never>] = []
     private var sharing: Task<AsyncStream<Data>, any Error>?
+    private var isSharingStopped = false
 
     // Tool calls
     /// Each with what the model had seen when it asked.
     private var queue: [(call: ToolCall, seen: NumberedLook?)] = []
     /// The call that is being carried out.
     private var action: Task<Void, Never>?
+    /// The latest answer is on its way to the model.
+    private var isAnswering = false
     private var callCount = 0
     /// The latest look sent to the model. Nil if that one failed.
     private var seen: NumberedLook?
@@ -80,6 +85,8 @@ public actor TaskRunner {
     private var hasReplied = false
     /// The model said or asked for something after the latest answer.
     private var hasGoneOn = false
+    /// The model's turn ended after the latest call and the latest answer.
+    private var hasGoneIdle = false
     /// The latest answer did not reach the model.
     private(set) var isAnswerLost = false
 
@@ -116,6 +123,10 @@ public actor TaskRunner {
     /// The last element is `.finished`, `.stopped` or `.failed`. The stream ends
     /// after it, once sharing has stopped and the model is closed. Dropping the
     /// stream ends the run too.
+    ///
+    /// An action that was already sent to the Mac can still be under way when
+    /// the stream ends. Only a stop cancels it, through the latch's `onStop`. So
+    /// call `MacControl.cancelAll()` after every run, however it ended.
     public func run(_ request: String) -> AsyncStream<Progress> {
         let (stream, progress) = AsyncStream.makeStream(of: Progress.self)
         guard self.progress == nil else {
@@ -201,7 +212,9 @@ public actor TaskRunner {
 
         // Handed to the model before it is closed, but not waited for.
         let message = isStopped ? Self.stoppedMessage : "The task has ended."
-        for (call, _) in queue { send(Answer(text: message), for: call) }
+        for (call, _) in queue {
+            Task.immediate { try? await model.send(result: message, isError: true, for: call) }
+        }
         queue = []
 
         Task.immediate { [progress] in
@@ -213,8 +226,24 @@ public actor TaskRunner {
     }
 
     private func stopSharing() async {
-        // If it is still starting, stopping it now could come too early.
-        _ = await sharing?.result
+        if let sharing {
+            // If it is still starting, stopping it now could come too early.
+            let (hasStarted, signal) = AsyncStream.makeStream(of: Never.self)
+            let deadline = now() + Self.givingUp
+            let timeout = Task {
+                try? await sleep(deadline)
+                signal.finish()
+            }
+            Task { [screen] in
+                let result = await sharing.result
+                timeout.cancel()
+                // Too late: nobody else would stop it any more.
+                if isSharingStopped, case .success = result { await screen.stop() }
+                signal.finish()
+            }
+            for await _ in hasStarted {}
+        }
+        isSharingStopped = true
         await screen.stop()
     }
 
@@ -224,9 +253,12 @@ public actor TaskRunner {
         switch event {
         case .text(let text):
             modelGoesOn()
+            // It can come late, after the end of its turn.
+            if openTurns == 0, hasGoneIdle, !isAnswerLost, !isBusy { settle() }
             report(.says(text))
         case .toolCall(let call):
             modelGoesOn()
+            hasGoneIdle = false
             queue.append((call, seen))
             startNext()
         case .idle:
@@ -249,6 +281,8 @@ public actor TaskRunner {
         settled?.cancel()
     }
 
+    private var isBusy: Bool { action != nil || !queue.isEmpty }
+
     /// The model has finished a turn, but which one? The end of the turn that
     /// made a call can come before or after the answer, or not at all if the
     /// service counts the call and what follows as one turn.
@@ -256,41 +290,51 @@ public actor TaskRunner {
     /// So each turn that may still end is counted. When none is left and the
     /// model has gone on since the last answer, it has finished. With only one
     /// of these two signs, it gets a moment to go on first. With neither, it has
-    /// not taken up the answer yet.
+    /// not taken up the answer yet. `waitForModel()` decides what is left.
     private func turnEnded() {
+        hasGoneIdle = true
         // The end of nothing, such as from before the request.
         guard hasReplied else { return }
         openTurns = max(openTurns - 1, 0)
-        guard action == nil, queue.isEmpty else { return }
+        guard !isBusy else { return }
         if openTurns == 0, hasGoneOn {
             conclude(.finished)
         } else if hasGoneOn || (openTurns == 0 && !isAnswerLost) {
-            settled?.cancel()
-            settled = end(.finished, after: Self.settling)
+            settle()
         }
+    }
+
+    private func settle() {
+        settled?.cancel()
+        settled = end({ _ in .finished }, after: Self.settling)
     }
 
     // MARK: - Limits
 
-    private func end(_ last: Progress, after time: Duration) -> Task<Void, Never> {
+    private func end(_ last: @escaping @Sendable (isolated TaskRunner) -> Progress, after time: Duration) -> Task<Void, Never> {
         let deadline = now() + time
         return Task {
             try? await sleep(deadline)
-            if !Task.isCancelled { conclude(last) }
+            if !Task.isCancelled { conclude(last(self)) }
         }
     }
 
     /// Starts the wait for a sign from the model again, unless it waits for us.
+    /// A model that has ended its turn and says no more has finished, if it had
+    /// the answer to its last call.
     private func waitForModel() {
         silence?.cancel()
         guard !isOver, action == nil else { return }
-        silence = end(.failed("There was no answer for 60 seconds."), after: Self.longestSilence)
+        silence = end({
+            let hasFinished = $0.hasReplied && $0.hasGoneIdle && !$0.isBusy && !$0.isAnswering && !$0.isAnswerLost
+            return hasFinished ? .finished : .failed("There was no answer for 60 seconds.")
+        }, after: Self.longestSilence)
     }
 
     private func startCounting() {
         guard !isOver else { return }
         countingSince = now()
-        limit = end(.failed("The task was not finished after 10 minutes."), after: timeLeft)
+        limit = end({ _ in .failed("The task was not finished after 10 minutes.") }, after: timeLeft)
     }
 
     /// The time the user takes to answer does not count.
@@ -306,7 +350,7 @@ public actor TaskRunner {
     // MARK: - Tool calls
 
     private func startNext() {
-        guard mayGoOn, action == nil, !queue.isEmpty else { return }
+        guard mayGoOn, action == nil, !isAnswering, !queue.isEmpty else { return }
         guard callCount < Self.mostCalls else {
             conclude(.failed("The task was not finished after \(Self.mostCalls) steps."))
             return
@@ -321,24 +365,27 @@ public actor TaskRunner {
             // Counted before it is sent, because the model may be quick.
             openTurns += 1
             hasGoneOn = false
+            hasGoneIdle = false
             isAnswerLost = false
-            send(answer, for: call)
-            startNext()
+            isAnswering = true
             waitForModel()
+            await send(answer, for: call)
+            isAnswering = false
+            startNext()
         }
     }
 
-    /// Hands the answer to the model at once, in the order of the calls, and
-    /// does not wait until it is out.
-    private func send(_ answer: Answer, for call: ToolCall) {
-        Task.immediate {
-            do {
-                try await model.send(result: answer.text, isError: answer.isError, for: call)
-            } catch {
-                // The connection was renewed or broke. The model may ask again.
-                isAnswerLost = true
-                if call.name == "look" { seen = nil }
-            }
+    /// The next call waits for this: without the answer the model may ask for the
+    /// same again, so nothing it has asked for may be done before a new look.
+    private func send(_ answer: Answer, for call: ToolCall) async {
+        do {
+            try await model.send(result: answer.text, isError: answer.isError, for: call)
+        } catch {
+            // The connection was renewed or broke.
+            isAnswerLost = true
+            settled?.cancel()
+            seen = nil
+            for index in queue.indices { queue[index].seen = nil }
         }
     }
 
