@@ -85,7 +85,10 @@ public struct RiskPolicy: Sendable {
             if bundle == Self.systemSettings { return "This can change something in \(app)." }
             guard pressed.contains("return") else { break }
             if Self.returnCanAct(state) { return "Return in \(app) can send, buy or run something." }
-            // Return can press a dialog's default button even when nothing is selected.
+            // Return can press a dialog's default button even when nothing is selected,
+            // but in a multi-line text area it only adds a line.
+            let focused = state.controls.filter(\.focused)
+            if !focused.isEmpty, focused.allSatisfy({ $0.role == "textarea" }) { break }
             if let button = state.controls.first(where: {
                 $0.enabled && $0.role == "button" && Self.hasRiskyName($0)
             }) {

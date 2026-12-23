@@ -251,6 +251,26 @@ func returnInNotesWithoutAnEnabledRiskyButtonIsAllowed(controls: [Control]) {
     #expect(judge(.key(["return"]), controls: controls) == .allow)
 }
 
+// MARK: - New lines in text areas
+
+private let checkoutPage = Place(bundleID: "com.apple.Safari", app: "Safari", title: "Checkout")
+private let toolbarDelete = control("Delete", ref: "2")
+
+@Test(arguments: [MacAction.key(["return"]), .type("one\ntwo")])
+func aNewLineInATextAreaIsAllowedDespiteARiskyButton(action: MacAction) {
+    let body = control("Body", role: "textarea", focused: true)
+    #expect(judge(action, controls: [body, toolbarDelete]) == .allow)
+}
+
+@Test(arguments: [
+    (notes, "textbox", true), (notes, "textarea", false), (mail, "textarea", true), (checkoutPage, "textarea", true),
+])
+func returnStillAsksOutsideAPlainTextArea(place: Place, role: String, focused: Bool) {
+    let body = control("Body", role: role, focused: focused)
+    #expect(isAsk(judge(.key(["return"]), in: place, controls: [body, toolbarDelete])))
+    #expect(isAsk(judge(.type("one\ntwo"), in: place, controls: [body, toolbarDelete])))
+}
+
 // MARK: - Pasting in terminals
 
 @Test(arguments: terminals, [["cmd", "v"], ["Command", "V"], ["cmd", "shift", "v"]])
