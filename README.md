@@ -16,6 +16,10 @@ open build/Tecc.app
 
 The app is signed locally (ad hoc), so macOS may ask for access again after a rebuild.
 
+## Approvals
+
+The rules that decide when Tecc must ask you to press Allow recognise English labels only for now.
+
 ## macOS access
 
 Tecc needs these, granted in System Settings under Privacy & Security:

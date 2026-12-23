@@ -1,0 +1,243 @@
+import CoreGraphics
+import Testing
+@testable import TeccCore
+
+// MARK: - Places and controls
+
+struct Place: Sendable, CustomTestStringConvertible {
+    let bundleID, app: String
+    var title = "Window"
+    var testDescription: String { "\(app) (\(title))" }
+}
+
+private let notes = Place(bundleID: "com.apple.Notes", app: "Notes")
+private let safari = Place(bundleID: "com.apple.Safari", app: "Safari")
+private let mail = Place(bundleID: "com.apple.mail", app: "Mail")
+private let messages = Place(bundleID: "com.apple.MobileSMS", app: "Messages")
+private let finder = Place(bundleID: "com.apple.finder", app: "Finder")
+private let settings = Place(bundleID: "com.apple.systempreferences", app: "System Settings")
+private let terminals = [
+    Place(bundleID: "com.apple.Terminal", app: "Terminal"),
+    Place(bundleID: "com.googlecode.iterm2", app: "iTerm"),
+    Place(bundleID: "com.mitchellh.ghostty", app: "Ghostty"),
+]
+private let chats = [
+    Place(bundleID: "com.tinyspeck.slackmacgap", app: "Slack"),
+    Place(bundleID: "com.hnc.Discord", app: "Discord"),
+    Place(bundleID: "net.whatsapp.WhatsApp", app: "WhatsApp"),
+    Place(bundleID: "desktop.WhatsApp", app: "WhatsApp"),
+    Place(bundleID: "ru.keepcoder.Telegram", app: "Telegram"),
+    Place(bundleID: "org.telegram.desktop", app: "Telegram"),
+    Place(bundleID: "com.tdesktop.Telegram", app: "Telegram"),
+    Place(bundleID: "com.microsoft.teams2", app: "Microsoft Teams"),
+    Place(bundleID: "com.microsoft.teams", app: "Microsoft Teams"),
+]
+private let shops = ["Checkout", "Your Cart", "PAYMENT details"].map {
+    Place(bundleID: "com.apple.Safari", app: "Safari", title: $0)
+}
+/// Places where Return or a line break can send, buy or run something.
+private let returnRisky = [mail, messages] + chats + terminals + shops
+/// Places where a click on something without a name needs Allow.
+private let unnamedRisky = [mail, messages] + chats + shops
+
+private func control(
+    _ name: String, ref: String = "1", role: String = "button",
+    protected: Bool = false, focused: Bool = false
+) -> Control {
+    Control(ref: ref, role: role, name: name, actions: [], bounds: nil,
+            protected: protected, enabled: true, focused: focused)
+}
+
+private func judge(
+    _ action: MacAction, in place: Place = notes, target: Control? = nil,
+    controls: [Control] = [], risky: Bool = false
+) -> Verdict {
+    let state = ScreenState(stateID: "s", bundleID: place.bundleID, appName: place.app,
+                            windowTitle: place.title, controls: controls)
+    return RiskPolicy().judge(action, target: target, state: state, modelSaysRisky: risky)
+}
+
+private func isAsk(_ verdict: Verdict) -> Bool { if case .ask = verdict { true } else { false } }
+private func isRefuse(_ verdict: Verdict) -> Bool { if case .refuse = verdict { true } else { false } }
+
+private let point = CGPoint(x: 10, y: 10)
+
+// MARK: - Risky names
+
+@Test(arguments: ["Send", "Post", "Publish", "Buy now", "Place order", "Pay", "Delete", "Empty Trash", "Replace",
+                  "send", "SEND", "Send message", "Delete account", "Send…", "Buy  Now", "Move and Replace"])
+func pressingARiskyNameAsks(name: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+@Test(arguments: ["Sender details", "Postpone", "Payee", "Deleted items", "Buy", "Order history", "Trash"])
+func pressingALongerWordIsAllowed(name: String) {
+    #expect(judge(.press(ref: "1"), target: control(name)) == .allow)
+}
+
+@Test func pressingBoldInNotesIsAllowed() {
+    #expect(judge(.press(ref: "1"), target: control("Bold")) == .allow)
+}
+
+@Test func clickingOnARiskyNameAsks() {
+    #expect(isAsk(judge(.click(point), target: control("Send"))))
+}
+
+@Test func pressUsesTheNameOnScreenEvenWithoutATarget() {
+    #expect(isAsk(judge(.press(ref: "7"), controls: [control("Send", ref: "7")])))
+}
+
+// MARK: - The model's opinion
+
+@Test func theModelCannotLowerTheVerdict() {
+    #expect(isAsk(judge(.press(ref: "1"), target: control("Send"), risky: false)))
+}
+
+@Test(arguments: [
+    MacAction.press(ref: "1"), .setText(ref: "1", text: "a"), .click(point), .type("a"), .key(["a"]),
+    .scroll(at: point, direction: .down, amount: 3),
+])
+func theModelCanRaiseTheVerdict(action: MacAction) {
+    #expect(isAsk(judge(action, target: control("Save"), risky: true)))
+}
+
+// MARK: - Return and line breaks
+
+@Test(arguments: returnRisky, [["return"], ["Return"], ["ENTER"], ["shift", "return"]])
+func returnAsksWhereItCanSendOrRun(place: Place, keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: place)))
+}
+
+@Test(arguments: returnRisky, ["hi\n", "one\ntwo", "hi\r", "hi\r\n"])
+func typedLineBreaksAskWhereTheyCanSendOrRun(place: Place, text: String) {
+    #expect(isAsk(judge(.type(text), in: place)))
+    #expect(isAsk(judge(.setText(ref: "1", text: text), in: place, target: control("Body", role: "textfield"))))
+}
+
+@Test(arguments: returnRisky)
+func typingWithoutALineBreakIsAllowed(place: Place) {
+    #expect(judge(.type("hello there"), in: place) == .allow)
+    #expect(judge(.setText(ref: "1", text: "hello"), in: place, target: control("Body")) == .allow)
+}
+
+@Test func returnAndLineBreaksAreAllowedInNotes() {
+    #expect(judge(.key(["return"])) == .allow)
+    #expect(judge(.type("one\ntwo")) == .allow)
+    #expect(judge(.setText(ref: "1", text: "one\ntwo"), target: control("Body")) == .allow)
+}
+
+@Test(arguments: [["cmd", "return"], ["command", "enter"], ["Meta", "Return"], ["super", "return"],
+                  ["win", "return"], ["return", "cmd"], ["cmd+return"], ["cmd", "shift", "enter"]])
+func commandReturnAsksInEveryApp(keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: notes)))
+    #expect(isAsk(judge(.key(keys), in: safari)))
+}
+
+@Test func commandShiftDAsksInMailOnly() {
+    #expect(isAsk(judge(.key(["cmd", "shift", "d"]), in: mail)))
+    #expect(isAsk(judge(.key(["Command", "Shift", "D"]), in: mail)))
+    #expect(judge(.key(["cmd", "shift", "d"]), in: notes) == .allow)
+    #expect(judge(.key(["cmd", "d"]), in: mail) == .allow)
+}
+
+@Test(arguments: terminals, [["ctrl", "m"], ["control", "j"]])
+func controlKeysThatActAsReturnAskInTerminals(place: Place, keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: place)))
+}
+
+// MARK: - Return and Space on a focused button
+
+@Test(arguments: [["return"], ["enter"], ["space"], ["Space"], [" "]])
+func returnOrSpaceOnAFocusedRiskyButtonAsks(keys: [String]) {
+    #expect(isAsk(judge(.key(keys), controls: [control("Delete", focused: true)])))
+    #expect(judge(.key(keys), controls: [control("Bold", focused: true), control("Delete", ref: "2")]) == .allow)
+}
+
+@Test(arguments: ["\n", " "])
+func typingReturnOrSpaceOnAFocusedRiskyButtonAsks(text: String) {
+    #expect(isAsk(judge(.type(text), controls: [control("Send", focused: true)])))
+}
+
+@Test func returnWithARiskyTargetAsks() {
+    #expect(isAsk(judge(.key(["return"]), target: control("Pay"))))
+}
+
+// MARK: - System Settings
+
+@Test(arguments: [MacAction.press(ref: "1"), .click(point), .setText(ref: "1", text: "a"),
+                  .key(["return"]), .key(["space"]), .type("\n"), .type(" ")])
+func changingSystemSettingsAsks(action: MacAction) {
+    #expect(isAsk(judge(action, in: settings, target: control("Wi-Fi"))))
+}
+
+@Test func lookingAroundSystemSettingsIsAllowed() {
+    #expect(judge(.scroll(at: point, direction: .down, amount: 3), in: settings) == .allow)
+    #expect(judge(.key(["tab"]), in: settings) == .allow)
+}
+
+// MARK: - Finder
+
+@Test(arguments: [["cmd", "delete"], ["command", "backspace"], ["cmd", "del"], ["cmd", "shift", "delete"],
+                  ["cmd", "option", "Backspace"]])
+func commandDeleteInFinderAsks(keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: finder)))
+}
+
+@Test func commandDeleteElsewhereIsAllowed() {
+    #expect(judge(.key(["cmd", "delete"]), in: notes) == .allow)
+    #expect(judge(.key(["delete"]), in: finder) == .allow)
+}
+
+// MARK: - Unnamed targets
+
+@Test(arguments: unnamedRisky)
+func clickingSomethingUnnamedAsksWhereItCouldSendOrBuy(place: Place) {
+    #expect(isAsk(judge(.click(point), in: place)))
+    #expect(isAsk(judge(.click(point), in: place, target: control("  "))))
+    #expect(isAsk(judge(.press(ref: "1"), in: place, target: control(""))))
+}
+
+@Test(arguments: unnamedRisky)
+func clickingSomethingNamedAndHarmlessIsAllowed(place: Place) {
+    #expect(judge(.click(point), in: place, target: control("Search")) == .allow)
+}
+
+@Test func clickingSomethingUnnamedInNotesIsAllowed() {
+    #expect(judge(.click(point)) == .allow)
+}
+
+// MARK: - Password fields
+
+@Test(arguments: [MacAction.type("a"), .setText(ref: "1", text: "a"), .key(["a"]), .key(["shift", "A"]),
+                  .key(["space"]), .key(["period"]), .key(["cmd", "v"])])
+func puttingTextInAPasswordFieldIsRefused(action: MacAction) {
+    let password = control("Password", role: "textfield", protected: true, focused: true)
+    #expect(isRefuse(judge(action, controls: [password])))
+    #expect(isRefuse(judge(action, target: password)))
+}
+
+@Test func aProtectedRefOnScreenIsRefusedWithoutATarget() {
+    let password = control("Password", ref: "9", protected: true)
+    #expect(isRefuse(judge(.setText(ref: "9", text: "a"), controls: [password])))
+}
+
+@Test func refusingWinsOverAsking() {
+    let password = control("Password", protected: true, focused: true)
+    #expect(isRefuse(judge(.type("secret\n"), in: mail, controls: [password], risky: true)))
+}
+
+@Test(arguments: [["tab"], ["shift", "tab"], ["escape"], ["return"], ["backspace"], ["left"], ["cmd", "a"]])
+func keysThatPutNoTextInAPasswordFieldAreAllowed(keys: [String]) {
+    #expect(judge(.key(keys), controls: [control("Password", protected: true, focused: true)]) == .allow)
+}
+
+// MARK: - Reasons
+
+@Test func reasonsNameTheButtonAndTheApp() {
+    #expect(judge(.press(ref: "1"), in: mail, target: control("Send"))
+        == .ask(reason: "This presses “Send” in Mail."))
+    #expect(judge(.key(["cmd", "return"]), in: mail)
+        == .ask(reason: "Command-Return in Mail can send or submit something."))
+    #expect(judge(.type("a"), in: safari, controls: [control("Password", protected: true, focused: true)])
+        == .refuse(reason: "“Password” in Safari is a password field. Tecc never types into password fields."))
+}
