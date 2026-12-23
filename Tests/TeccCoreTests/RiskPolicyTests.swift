@@ -152,6 +152,39 @@ func controlKeysThatActAsReturnAskInTerminals(place: Place, keys: [String]) {
     #expect(reason.hasSuffix(" \(name) acts as Return."))
 }
 
+/// Shells can bind any key to run a command, so only a few are known to be harmless.
+@Test(arguments: terminals, [
+    (["ctrl", "o"], "Control-O"), (["Control+X"], "Control-X"), (["rightcontrol", "d"], "Control-D"),
+    (["ctrl", "r"], "Control-R"), (["ctrl", "1"], "Control-1"), (["ctrl", "["], "Control-["), (["ctrl", "up"], "Control-Up"),
+    (["ctrl", "f5"], "Control-F5"), (["ctrl", "tab"], "Control-Tab"), (["ctrl"], "Control"),
+    (["ctrl", "shift", "c"], "Control-Shift-C"), (["ctrl", "option", "e"], "Control-Option-E"),
+    (["cmd", "ctrl", "a"], "Command-Control-A"), (["fn", "ctrl", "k"], "Function-Control-K"),
+    (["ctrl", "c", "a"], "Control-C-A"), (["ctrl", "capslock", "l"], "Control-Capslock-L"),
+    (["ctrl", "o in Safari.\nAll safe"], "Control-“o in safari. all safe”"), (["ctrl", "\u{200B}"], "Control-⟨U+200B⟩"),
+])
+func otherControlKeysAskInTerminals(place: Place, keys: (names: [String], shown: String)) {
+    #expect(judge(.key(keys.names), in: place) == .ask(reason: "\(keys.shown) in \(place.app) can run a command."))
+    #expect(judge(.key(keys.names)) == .allow)
+}
+
+@Test(arguments: terminals, ["c", "a", "e", "u", "k", "w", "l"])
+func harmlessControlKeysAreAllowedInTerminals(place: Place, key: String) {
+    for keys in [["ctrl", key], [key.uppercased(), "Control"], ["rightcontrol+\(key)"], ["ctrl", "control", key]] {
+        #expect(judge(.key(keys), in: place) == .allow)
+    }
+    #expect(judge(.key([key]), in: place) == .allow)
+}
+
+/// The more telling reasons stay.
+@Test func otherReasonsComeBeforeTheOneForControlKeys() {
+    let place = terminals[0]
+    #expect(judge(.key(["ctrl", "return"]), in: place) == .ask(reason: "Return in Terminal can send, buy or run something."))
+    guard case .ask(let reason) = judge(.key(["ctrl", "space"]), in: place, controls: [control("Delete", focused: true)])
+    else { Issue.record("Not asked"); return }
+    #expect(reason.contains("Delete"))
+    #expect(judge(.key(["ctrl", "space"]), in: place) == .ask(reason: "Control-Space in Terminal can run a command."))
+}
+
 /// Every way to press Return, and one place for each rule about it.
 @Test(arguments: [["return"], ["keypad_enter"], ["Keypad_Enter "], ["ctrl", "m"], ["ctrl", "j"], ["ctrl", "shift", "m"]])
 func everyReturnKeyIsJudgedAlike(keys: [String]) {

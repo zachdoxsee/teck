@@ -176,6 +176,10 @@ public struct RiskPolicy: Sendable {
         case .scroll:
             break
         }
+        if case .key(let names) = action, Self.terminals.contains(bundle), keys.contains("ctrl"),
+           !Self.harmlessWithControl.contains(where: { keys == ["ctrl", $0] }) {
+            return "\(Self.shown(names)) in \(app) can run a command."
+        }
         return nil
     }
 
@@ -386,6 +390,24 @@ public struct RiskPolicy: Sendable {
     private static func controlReturn(in keys: Set<String>) -> String? {
         guard keys.contains("ctrl") else { return nil }
         return keys.contains("m") ? "Control-M" : keys.contains("j") ? "Control-J" : nil
+    }
+
+    /// The only keys that need no question with Control in a terminal: they stop
+    /// a command, move within the line, cut text or clear the screen. A shell
+    /// can bind any other to run a command.
+    private static let harmlessWithControl = ["c", "a", "e", "u", "k", "w", "l"]
+
+    /// A key combination as reasons show it, such as "Control-O". The names come
+    /// from the model, so one that is not a plain word or character is quoted.
+    private static func shown(_ names: [String]) -> String {
+        pressed(names).map { key in
+            switch key {
+            case "cmd": "Command"
+            case "ctrl": "Control"
+            case _ where key.count <= 16 && key.utf8.allSatisfy { $0 > 0x20 && $0 < 0x7F }: key.capitalized
+            default: ApprovalText.quoted(key) ?? ApprovalText.exact(key)
+            }
+        }.joined(separator: "-")
     }
 
     /// Splits combinations such as "cmd+return", then trims, lower-cases and resolves aliases.
