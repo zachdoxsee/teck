@@ -82,7 +82,8 @@ Neither maker publishes how accurately these models operate a Mac, so the first 
 
 - NOCA's own computer-controller tests: 860 passed, 1 skipped.
 - The controller starts alone, with no Docker, agent or model.
-- It reports screen capture and input as unavailable, because macOS access has not been granted. **Real clicking, typing and screenshots are untested here.**
+- **Access test passed on 2026-12-23.** NOCA's Python, started by a small test app with a proper bundle, gets the app's Accessibility, input and screen recording access. Its click and typing both landed in the test app's own window. So we keep NOCA's controller and do not need our own Swift mouse and keyboard control.
+- Not yet tested here: clicking and typing in other apps, and a real NOCA screenshot.
 - Known macOS bugs reported on NOCA's tracker: macOS 27 will not accept the bare controller under Accessibility (#83), screenshots fail when one app hangs (#71), and some windows get confused with each other (#159). One user reports that packaging it as a proper app fixed the first for reading controls, but not for mouse and keyboard, so that is what the test must settle. We patch the other two. The Mac app captures the images sent to the model, but NOCA still needs its own screenshots to click by coordinates, so the #71 patch is required.
 
 ## Approaches considered
