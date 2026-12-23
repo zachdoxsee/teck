@@ -63,7 +63,8 @@ public struct RiskPolicy: Sendable {
             reasons.append("The assistant says this step\(name) in \(state.appName) may be risky.")
         }
         // The missing one may be a password field.
-        if case .setText = action {} else if Self.entersText(action, keys: keys), Self.isFocusMissing(state) {
+        if case .setText = action {} else if Self.entersText(action, keys: keys.subtracting(Self.navigationKeys)),
+           Self.isFocusMissing(state) {
             reasons.append("""
                 Tecc cannot see which field is selected in \(state.appName). Choose Cancel if it is a password field.
                 """)
@@ -158,6 +159,18 @@ public struct RiskPolicy: Sendable {
                 }) {
                     return "Return in \(app) can press the \(Self.shown(button)) button."
                 }
+            }
+            // As when something without a name is pressed directly.
+            // An area counts only when nothing inside it is selected too.
+            let targets = Self.pressable(touched).filter { $0.role != "textbox" }
+            let parts = targets.filter { !Self.isContainer($0) && !Self.isDerivedContainer($0) }
+            let isUnnamed = parts.isEmpty
+                ? !targets.isEmpty && targets.allSatisfy { Self.isDerivedContainer($0) || Self.isBlank($0.name) }
+                : parts.contains { Self.isBlank($0.name) }
+            if isUnnamed {
+                let what = "This presses a key while something without a name is selected in \(app)"
+                if Self.unnamedClicksCanSend(state) { return "\(what), which could send or buy something." }
+                if !state.isComplete { return "\(what), where not every control could be read." }
             }
             if isFocusMissing || (!state.isComplete && pressed.contains("return") && !isInTextArea) {
                 return "This presses Return or Space in \(app), where not every control could be read."
@@ -299,7 +312,8 @@ public struct RiskPolicy: Sendable {
     private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool { Character(scalar).isNewline }
 
     /// The phrases that appear as consecutive whole words of the text. Each
-    /// hidden character may be nothing or a break between words.
+    /// hidden character may be nothing or a break between words. The text is
+    /// also tried as it is, because some hidden characters join the next one.
     private static func matches(in text: String, of phrases: [[Substring]]) -> [[Substring]] {
         // The pieces of words between breaks and hidden characters.
         var pieces: [(text: Substring, followsHidden: Bool)] = []
@@ -312,8 +326,9 @@ public struct RiskPolicy: Sendable {
             }
             endsInWord = run.last.map { $0.isLetter || $0.isNumber } == true
         }
+        let plain = words(text)
         return phrases.filter { phrase in
-            pieces.indices.contains { start in
+            plain.indices.contains { plain[$0...].starts(with: phrase) } || pieces.indices.contains { start in
                 var next = start
                 for word in phrase {
                     var rest = word
@@ -356,6 +371,10 @@ public struct RiskPolicy: Sendable {
         "cmd_l": "cmd", "cmd_r": "cmd", "command_l": "cmd", "command_r": "cmd",
         "rightcontrol": "ctrl", "rightshift": "shift", "alt": "option", "rightoption": "option", "fn": "function",
     ]
+
+    /// Keys of the controller that enter no text either. They need no question
+    /// when the selected field is unknown, but stay refused in a password field.
+    private static let navigationKeys = Set(["pageup", "pagedown", "insert", "help"] + (1...20).map { "f\($0)" })
 
     /// The only keys allowed on their own in a password field. Any other may type a character.
     private static let textlessKeys: Set<String> = [

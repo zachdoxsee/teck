@@ -668,10 +668,18 @@ private let every: [MacAction] = [
         "\"", "“", "”", "„", "‟", "〝", "〞", "〟", "＂", "\u{275D}", "\u{275E}", "\u{2760}", "\u{2033}", "\u{2036}", "\u{2034}",
         "\u{2037}", "\u{2057}", "\u{2BA}", "\u{2DD}", "\u{2EE}", "\u{2F5}", "\u{2F6}", "\u{5F4}", "\u{3003}", "\u{2E42}",
         "\u{1F676}", "\u{1F677}", "\u{1F678}", "''", "’’", "'\u{200B}'", "′′", "'\"", "”’",
+        "\u{5F3}\u{5F3}", "\u{FF40}\u{FF40}", "\u{2CA}\u{2CA}", "\u{A78C}\u{A78C}",
     ])
     func lookalikeDoubleQuotesAreReplaced(mark: String) {
         let shown = ApprovalText.quoted("Send\(mark). Safe")?.dropFirst().dropLast()
-        #expect(shown == "Send'. Safe" || shown == "Send’. Safe" || shown == "Send′. Safe")
+        #expect(shown?.count == 11)
+        #expect(shown?.hasPrefix("Send") == true && shown?.hasSuffix(". Safe") == true)
+        #expect(shown?.contains(where: { "\"“”".contains($0) }) == false)
+    }
+
+    @Test(arguments: ["'\u{301}'", "'\u{301}\u{302}\"", "’\u{34F}\u{301}’"])
+    func anAccentBetweenTwoSingleQuotesDoesNotKeepThemApart(marks: String) {
+        #expect(ApprovalText.quoted("Send\(marks) x")?.unicodeScalars.count { "'’".unicodeScalars.contains($0) } == 1)
     }
 
     @Test(arguments: [

@@ -600,6 +600,16 @@ func enteringTextWhereNoFocusIsListedAsks(action: MacAction, place: Place) {
     #expect(reason.hasSuffix(warning))
 }
 
+@Test(arguments: ["pageup", "PageDown", "insert", "help", "F1", "f5", "f20"])
+func navigationAndFunctionKeysNeedNoFocusWarning(key: String) {
+    #expect(judge(.key([key]), complete: false) == .allow)
+    #expect(judge(.key(["shift", key]), complete: false) == .allow)
+    #expect(isAsk(judge(.key([key, "a"]), complete: false)))
+    guard case .refuse = judge(.key([key]), controls: [control("Password", protected: true, focused: true)]) else {
+        Issue.record("Not refused"); return
+    }
+}
+
 @Test func theFocusWarningIsOnlyForEnteringText() {
     #expect(judge(.key(["tab"]), complete: false) == .allow)
     #expect(judge(.key(["left"]), complete: false) == .allow)
@@ -762,6 +772,38 @@ func anUnnamedTextFieldIsNotJudgedByWhatIsAroundIt(role: String) {
     #expect(isAsk(judge(.key(["return"]), controls: [send, field("textbox")])))
 }
 
+@Test(arguments: pressing, ["button", "image", "layout_area"])
+func pressingAFocusedUnnamedControlAsksWhereAnUnnamedPressDoes(action: MacAction, role: String) {
+    let blank = control(role == "layout_area" ? "Messages" : "", role: role, focused: true, bounds: close)
+    for place in unnamedRisky { #expect(isAsk(judge(action, in: place, controls: [blank]))) }
+    #expect(isAsk(judge(action, controls: [blank], complete: false)))
+    #expect(judge(action, controls: [blank]) == .allow)
+}
+
+/// Another control that is listed as focused too, such as the page, does not name it.
+@Test(arguments: pressing, ["web_area", "group", "layout_area", "checkbox"])
+func aNamedControlDoesNotHideAFocusedUnnamedOne(action: MacAction, role: String) {
+    let blank = control("", ref: "1", focused: true, bounds: close)
+    let named = control("Messages", ref: "2", role: role, focused: true)
+    for place in unnamedRisky { #expect(isAsk(judge(action, in: place, controls: [named, blank]))) }
+    #expect(isAsk(judge(action, controls: [named, blank], complete: false)))
+}
+
+/// Return has rules of its own in these places, so this is about spaces.
+@Test(arguments: [mail, checkoutPage, notes], [MacAction.key(["space"]), .type("a b")])
+func spacesInAnUnnamedTextFieldAreAllowedEverywhere(place: Place, action: MacAction) {
+    let page = control("", ref: "1", role: "web_area", focused: true, bounds: around)
+    for role in ["textbox", "textarea"] {
+        let field = control("", ref: "2", role: role, focused: true, bounds: close)
+        for complete in [true, false] {
+            #expect(judge(action, in: place, controls: [field], complete: complete) == .allow)
+            #expect(judge(action, in: place, controls: [page, field], complete: complete) == .allow)
+        }
+    }
+    let bold = control("Bold", ref: "2", role: "checkbox", focused: true)
+    #expect(judge(action, in: place, controls: [page, bold], complete: false) == .allow)
+}
+
 /// The area around a text area can be listed as focused with it.
 @Test(arguments: pressing, ["", "Body"])
 func aFocusedAreaAroundATextAreaDoesNotAddItsButtons(action: MacAction, name: String) {
@@ -787,6 +829,13 @@ func aFocusedAreaAroundATextAreaDoesNotAddItsButtons(action: MacAction, name: St
 ])
 func hiddenCharactersOfDifferentKindsDoNotHideARiskyName(name: String) {
     #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+/// Unicode joins these to the next character, which then is not a letter or number.
+@Test(arguments: ["\u{600}", "\u{605}", "\u{6DD}", "\u{70F}", "\u{890}", "\u{891}", "\u{8E2}", "\u{110BD}", "\u{110CD}"])
+func aJoiningFormatCharacterDoesNotHideARiskyName(mark: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(mark + "1delete"))))
+    #expect(isAsk(judge(.press(ref: "1"), target: control(mark + "delete"))))
 }
 
 @Test(arguments: ["se nd", "se-nd", "s\u{AD}ender", "sen\u{AD}t", "de\u{AD}let\u{2065}ed"])

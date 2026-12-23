@@ -326,7 +326,8 @@ enum ApprovalText {
                 // A quotation mark could seem to end the name, and so could two
                 // single ones in a row.
                 let shown = quotationMarks.contains(scalar) ? "'" : scalar
-                if singleMarks.contains(shown), let last = result.last, singleMarks.contains(last) { continue }
+                if singleMarks.contains(shown), let last = result.last(where: { !isMark($0) }),
+                   singleMarks.contains(last) { continue }
                 result.append(shown)
             }
         }
@@ -375,6 +376,7 @@ enum ApprovalText {
     ]
     private static let singleMarks: Set<Unicode.Scalar> = [
         "'", "‘", "’", "‚", "‛", "`", "´", "′", "‵", "＇", "\u{2B9}", "\u{2BC}", "\u{2BB}", "\u{2BD}", "\u{275B}", "\u{275C}",
+        "\u{5F3}", "\u{FF40}", "\u{2CA}", "\u{A78C}",
     ]
     /// Those the marks are written with, and others that look the same.
     private static let brackets: Set<Unicode.Scalar> = ["⟨", "⟩", "\u{2329}", "\u{232A}", "〈", "〉", "❬", "❭"]
