@@ -1,0 +1,9 @@
+spike/
+build/
+.build/
+controller/noca/
+controller/venv/
+.env*
+*.pem
+.superpowers/
+.DS_Store
