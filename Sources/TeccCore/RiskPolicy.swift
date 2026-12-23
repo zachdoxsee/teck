@@ -163,7 +163,7 @@ public struct RiskPolicy: Sendable {
             let targets = Self.pressable(touched).filter { $0.role != "textbox" }
             let parts = targets.filter { !Self.isContainer($0) && !Self.isDerivedContainer($0) }
             let isUnnamed = parts.isEmpty
-                ? !targets.isEmpty && targets.allSatisfy { Self.isDerivedContainer($0) || Self.isBlank($0.name) }
+                ? targets.contains { Self.isDerivedContainer($0) || Self.isBlank($0.name) }
                 : parts.contains { Self.isBlank($0.name) }
             if isUnnamed {
                 let what = "This presses a key while something without a name is selected in \(app)"

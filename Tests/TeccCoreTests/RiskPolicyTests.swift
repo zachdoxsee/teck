@@ -848,6 +848,22 @@ func aNamedControlDoesNotHideAFocusedUnnamedOne(action: MacAction, role: String)
     #expect(isAsk(judge(action, controls: [named, blank], complete: false)))
 }
 
+/// Nor does a named area hide another one without a name.
+@Test(arguments: pressing, ["group", "layout_area"])
+func aNamedAreaDoesNotHideAFocusedUnnamedOne(action: MacAction, role: String) {
+    let inbox = control("Inbox", ref: "1", role: "web_area", focused: true)
+    let blank = control("", ref: "2", role: role, focused: true, bounds: close)
+    for controls in [[inbox, blank], [blank, inbox]] {
+        for place in unnamedRisky { #expect(isAsk(judge(action, in: place, controls: controls))) }
+        #expect(isAsk(judge(action, controls: controls, complete: false)))
+        #expect(judge(action, controls: controls) == .allow)
+    }
+    // Beside a text field, the area around it still counts for nothing.
+    let field = control("Subject", ref: "3", role: "textbox", focused: true)
+    #expect(judge(.key(["space"]), in: mail, controls: [inbox, control("", ref: "2", role: "group", focused: true), field])
+        == .allow)
+}
+
 /// Return has rules of its own in these places, so this is about spaces.
 @Test(arguments: [mail, checkoutPage, notes], [MacAction.key(["space"]), .type("a b")])
 func spacesInAnUnnamedTextFieldAreAllowedEverywhere(place: Place, action: MacAction) {
