@@ -5,6 +5,11 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="$root/build/Tecc.app"
 
+if [ ! -f "$root/controller/venv/.tecc-ready" ]; then
+    echo "The controller is missing or incomplete. Run controller/setup.sh first." >&2
+    exit 1
+fi
+
 swift build --package-path "$root" -c release
 bin="$(swift build --package-path "$root" -c release --show-bin-path)"
 
@@ -41,12 +46,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# The computer controller, once controller/setup.sh has created it.
+# The computer controller, made by controller/setup.sh.
+mkdir -p "$app/Contents/Resources/controller"
 for part in noca venv; do
-    if [ -d "$root/controller/$part" ]; then
-        mkdir -p "$app/Contents/Resources/controller"
-        cp -R "$root/controller/$part" "$app/Contents/Resources/controller/$part"
-    fi
+    cp -R "$root/controller/$part" "$app/Contents/Resources/controller/$part"
 done
 
 codesign --force -s - "$app"

@@ -47,8 +47,19 @@ public enum ScrollDirection: String, Sendable { case up, down, left, right }
 
 public enum ActionOutcome: Sendable, Equatable { case done, refused(String), unknown }
 
+/// Looks at the front window and acts on it.
 public protocol MacControl: Sendable {
     func look() async throws -> ScreenState
+
+    /// Carries out one action, at most once. `.unknown` means that it may have
+    /// happened, so it must not be repeated.
+    ///
+    /// Returns `.refused` without sending anything when `state` comes from a
+    /// `look()` that began before the latest `cancelAll()` returned.
     func perform(_ action: MacAction, in state: ScreenState) async -> ActionOutcome
+
+    /// Stops whatever is running and makes every earlier `ScreenState`
+    /// unusable, also for the steps an action has not sent yet. Nothing is sent
+    /// until this returns. To act again, call `look()` afterwards.
     func cancelAll() async
 }

@@ -26,7 +26,7 @@ public struct RiskPolicy: Sendable {
             typed = text
         case .key(let names):
             touched += state.controls.filter(\.focused)
-            keys = Self.normalise(names)
+            keys = Set(Self.normalise(names))
         case .click(let point):
             // A click lands on everything stacked under the point, such as an icon and the
             // button around it, so all of them count.
@@ -232,11 +232,12 @@ public struct RiskPolicy: Sendable {
 
     /// Splits combinations such as "cmd+return", then trims, lower-cases and resolves aliases.
     /// The controller trims and lower-cases too, so "Return " presses Return.
-    private static func normalise(_ names: [String]) -> Set<String> {
+    /// `NOCAClient` sends these names, so that what was judged is what is pressed.
+    static func normalise(_ names: [String]) -> [String] {
         let parts = names.flatMap { name in
             name.count > 1 ? name.split(separator: "+").map(String.init) : [name]
         }
-        return Set(parts.map(keyName))
+        return parts.map(keyName)
     }
 
     private static func keyName(_ part: String) -> String {
