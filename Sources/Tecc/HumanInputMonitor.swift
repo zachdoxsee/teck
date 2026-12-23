@@ -7,6 +7,11 @@ import TeccCore
 /// when the person takes over. It only listens: no event is changed or kept.
 ///
 /// No task may start unless `start()` returned true.
+///
+/// The latch's `onStop` runs on the thread that called `stop(_:)`, which for
+/// human input is the tap thread. It must be quick and must never wait for the
+/// main thread: `stop()` here blocks the main actor until the tap thread ends.
+/// `Task { @MainActor in ... }` is the safe way to reach the main actor.
 @MainActor
 final class HumanInputMonitor {
     private let latch: StopLatch
@@ -20,16 +25,26 @@ final class HumanInputMonitor {
         stop()
     }
 
+    /// False once the tap is stopped or disabled, or the access to listen is
+    /// gone. Check it during a task, not only at the start.
     var isRunning: Bool {
-        tap?.isEnabled ?? false
+        CGPreflightListenEventAccess() && tap?.isEnabled == true
     }
 
-    /// False when macOS does not let Tecc create the event tap.
+    /// True means that, on return, macOS reports that Tecc may listen to input
+    /// events and the tap exists and is enabled. It cannot promise later
+    /// delivery: access or the tap can be lost, which `isRunning` shows, and
+    /// secure input (password fields) hides key presses.
     func start() -> Bool {
         if isRunning { return true }
         stop()
+        // Without this access macOS may still create the tap, with the key
+        // events silently removed. This only checks; it shows no prompt.
+        guard CGPreflightListenEventAccess() else { return false }
         tap = TapThread(latch: latch)
-        return tap != nil
+        if isRunning { return true }
+        stop()
+        return false
     }
 
     func stop() {
@@ -41,8 +56,12 @@ final class HumanInputMonitor {
 /// One event tap, served by its own thread so that a busy app cannot delay it.
 private final class TapThread: Sendable {
     /// @unchecked because Core Foundation types are not marked Sendable.
-    /// Both are only read or used inside `running`'s lock after they are
-    /// stored, and the calls made on them there are safe from any thread.
+    /// The two references never change once stored. Other threads reach them
+    /// only through `running`'s lock. The tap thread also uses the port without
+    /// that lock (`tapEnable`, `CFMachPortInvalidate`), so those can overlap
+    /// `isEnabled`. That is safe because the port functions may be called from
+    /// any thread, the tap thread holds its own reference to the port, and an
+    /// overlapping `isEnabled` only gets the answer from before or after.
     private struct Running: @unchecked Sendable {
         let port: CFMachPort
         let runLoop: CFRunLoop

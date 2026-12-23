@@ -8,6 +8,10 @@ public final class StopLatch: Sendable {
     private let stopped = Mutex(false)
     private let onStop: @Sendable (StopReason) -> Void
 
+    /// `onStop` runs on the thread that called `stop(_:)`, which for human
+    /// input is the event tap's thread. It must be quick and must never wait
+    /// for the main thread, because stopping the monitor blocks the main actor
+    /// until that thread ends. `Task { @MainActor in ... }` is the safe way.
     public init(onStop: @escaping @Sendable (StopReason) -> Void) {
         self.onStop = onStop
     }
