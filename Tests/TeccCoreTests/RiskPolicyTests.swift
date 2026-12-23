@@ -14,6 +14,7 @@ private let notes = Place(bundleID: "com.apple.Notes", app: "Notes")
 private let safari = Place(bundleID: "com.apple.Safari", app: "Safari")
 private let mail = Place(bundleID: "com.apple.mail", app: "Mail")
 private let messages = Place(bundleID: "com.apple.MobileSMS", app: "Messages")
+private let outlook = Place(bundleID: "com.microsoft.Outlook", app: "Outlook")
 private let finder = Place(bundleID: "com.apple.finder", app: "Finder")
 private let settings = Place(bundleID: "com.apple.systempreferences", app: "System Settings")
 private let terminals = [
@@ -70,7 +71,7 @@ func pressingARiskyNameAsks(name: String) {
     #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
 }
 
-@Test(arguments: ["Sender details", "Postpone", "Payee", "Deleted items", "Buy", "Order history", "Trash"])
+@Test(arguments: ["Sender details", "Postpone", "Payee", "Deleted items", "Buyer", "Order history", "Trash"])
 func pressingALongerWordIsAllowed(name: String) {
     #expect(judge(.press(ref: "1"), target: control(name)) == .allow)
 }
@@ -150,7 +151,7 @@ func controlKeysThatActAsReturnAskInTerminals(place: Place, keys: [String]) {
 @Test(arguments: [["return"], ["enter"], ["space"], ["Space"], [" "]])
 func returnOrSpaceOnAFocusedRiskyButtonAsks(keys: [String]) {
     #expect(isAsk(judge(.key(keys), controls: [control("Delete", focused: true)])))
-    #expect(judge(.key(keys), controls: [control("Bold", focused: true), control("Delete", ref: "2")]) == .allow)
+    #expect(judge(.key(keys), controls: [control("Bold", focused: true), control("Delete", ref: "2", role: "text")]) == .allow)
 }
 
 @Test(arguments: ["\n", " "])
@@ -229,6 +230,79 @@ func puttingTextInAPasswordFieldIsRefused(action: MacAction) {
 @Test(arguments: [["tab"], ["shift", "tab"], ["escape"], ["return"], ["backspace"], ["left"], ["cmd", "a"]])
 func keysThatPutNoTextInAPasswordFieldAreAllowed(keys: [String]) {
     #expect(judge(.key(keys), controls: [control("Password", protected: true, focused: true)]) == .allow)
+}
+
+// MARK: - Risky buttons on screen
+
+@Test(arguments: [["return"], ["enter"]], ["Delete", "Replace"])
+func returnAsksWhenARiskyButtonIsOnScreen(keys: [String], name: String) {
+    let buttons = [control("Cancel", ref: "1"), control(name, ref: "2")]
+    #expect(isAsk(judge(.key(keys), controls: buttons)))
+    #expect(isAsk(judge(.type("a\n"), controls: buttons)))
+}
+
+@Test(arguments: [
+    [control("Cancel"), control("Bold")],
+    [control("Delete", role: "text")],
+    [Control(ref: "1", role: "button", name: "Delete", actions: [], bounds: nil,
+             protected: false, enabled: false, focused: false)],
+])
+func returnInNotesWithoutAnEnabledRiskyButtonIsAllowed(controls: [Control]) {
+    #expect(judge(.key(["return"]), controls: controls) == .allow)
+}
+
+// MARK: - Pasting in terminals
+
+@Test(arguments: terminals, [["cmd", "v"], ["Command", "V"], ["cmd", "shift", "v"]])
+func pastingInATerminalAsks(place: Place, keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: place)))
+}
+
+@Test(arguments: [notes, mail, outlook] + chats)
+func pastingElsewhereIsAllowed(place: Place) {
+    #expect(judge(.key(["cmd", "v"]), in: place) == .allow)
+}
+
+// MARK: - Outlook
+
+@Test(arguments: [
+    MacAction.key(["return"]), .type("hi\n"), .setText(ref: "1", text: "hi\n"), .key(["cmd", "shift", "d"]),
+    .click(point),
+])
+func outlookFollowsTheMailRules(action: MacAction) {
+    #expect(isAsk(judge(action, in: outlook)))
+}
+
+// MARK: - More risky names
+
+@Test(arguments: ["Buy", "Purchase", "Submit", "Confirm", "Checkout", "Check out", "Order now", "Complete order",
+                  "Erase", "Remove", "Overwrite", "Transfer", "Submit form", "Remove item"])
+func pressingMoreRiskyNamesAsks(name: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+// MARK: - More payment titles
+
+@Test(arguments: ["Payments", "Check out - Shop"])
+func morePaymentTitlesAreTreatedAsShopping(title: String) {
+    let place = Place(bundleID: "com.apple.Safari", app: "Safari", title: title)
+    #expect(isAsk(judge(.key(["return"]), in: place)))
+    #expect(isAsk(judge(.click(point), in: place)))
+}
+
+// MARK: - Other Finder deletes
+
+@Test(arguments: [["cmd", "shift", "delete"], ["cmd", "option", "delete"], ["command", "shift", "backspace"]])
+func otherCommandDeletesInFinderAsk(keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: finder)))
+}
+
+// MARK: - Key variants
+
+@Test(arguments: [["kp_enter"], ["numpad_enter"], ["cmd_l", "return"], ["cmd_r", "return"],
+                  ["command_l", "enter"], ["Command_R", "KP_Enter"]])
+func keyVariantsAreRecognised(keys: [String]) {
+    #expect(isAsk(judge(.key(keys), in: keys.count == 1 ? mail : notes)))
 }
 
 // MARK: - Reasons

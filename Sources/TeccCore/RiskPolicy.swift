@@ -66,27 +66,30 @@ public struct RiskPolicy: Sendable {
             }
         case .type, .key:
             // A typed line break or space does the same as pressing that key.
-            let terminal = Self.terminals.contains(bundle)
-            let pressesReturn = keys.contains("return") || typed.contains(where: \.isNewline)
-                || (terminal && keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j"]))
-            let pressesSpace = keys.contains("space") || typed.contains(" ")
-            let command = keys.contains("cmd")
+            var pressed = keys
+            if typed.contains(where: \.isNewline)
+                || (Self.terminals.contains(bundle) && keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j"])) {
+                pressed.insert("return")
+            }
+            if typed.contains(" ") { pressed.insert("space") }
 
-            if command, pressesReturn { return "Command-Return in \(app) can send or submit something." }
-            if command, keys.isSuperset(of: ["shift", "d"]), bundle == Self.mail {
-                return "Command-Shift-D in \(app) sends the message."
+            if let chord = Self.chords.first(where: {
+                pressed.isSuperset(of: $0.keys) && $0.apps?.contains(bundle) != false
+            }) {
+                return "\(chord.name) in \(app) \(chord.effect)"
             }
-            if command, keys.contains("delete"), bundle == Self.finder {
-                return "Command-Delete in \(app) removes the selected files."
+            if pressed.isDisjoint(with: ["return", "space"]) { break }
+            if let risky {
+                return "This presses a key while “\(risky.name)” is selected in \(app), which can press it."
             }
-            if pressesReturn || pressesSpace {
-                if let risky {
-                    return "This presses a key while “\(risky.name)” is selected in \(app), which can press it."
-                }
-                if bundle == Self.systemSettings { return "This can change something in \(app)." }
-            }
-            if pressesReturn, Self.returnCanAct(state) {
-                return "Return in \(app) can send, buy or run something."
+            if bundle == Self.systemSettings { return "This can change something in \(app)." }
+            guard pressed.contains("return") else { break }
+            if Self.returnCanAct(state) { return "Return in \(app) can send, buy or run something." }
+            // Return can press a dialog's default button even when nothing is selected.
+            if let button = state.controls.first(where: {
+                $0.enabled && $0.role == "button" && Self.hasRiskyName($0)
+            }) {
+                return "Return in \(app) can press the “\(button.name)” button."
             }
         case .scroll:
             break
@@ -96,25 +99,24 @@ public struct RiskPolicy: Sendable {
 
     // MARK: - Apps and windows
 
-    private static let mail = "com.apple.mail"
-    private static let finder = "com.apple.finder"
+    private static let mailApps: Set<String> = ["com.apple.mail", "com.microsoft.Outlook"]
     private static let systemSettings = "com.apple.systempreferences"
     private static let terminals: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
     ]
-    private static let messaging: Set<String> = [
-        mail,
+    private static let messaging = mailApps.union([
         "com.apple.MobileSMS",  // Messages
         "com.tinyspeck.slackmacgap",
         "com.hnc.Discord",
         "net.whatsapp.WhatsApp", "desktop.WhatsApp",
         "ru.keepcoder.Telegram", "org.telegram.desktop", "com.tdesktop.Telegram",
         "com.microsoft.teams2", "com.microsoft.teams",
-    ]
+    ])
+
+    private static let shoppingTitles = ["checkout", "check out", "cart", "payment", "payments"].map { words($0) }
 
     private static func isShopping(_ state: ScreenState) -> Bool {
-        let title = words(state.windowTitle)
-        return ["checkout", "cart", "payment"].contains { title.contains($0) }
+        contains(state.windowTitle, anyOf: shoppingTitles)
     }
 
     private static func unnamedClicksCanSend(_ state: ScreenState) -> Bool {
@@ -128,18 +130,25 @@ public struct RiskPolicy: Sendable {
     // MARK: - Names
 
     private static let riskyNames = [
-        "send", "post", "publish", "buy now", "place order", "pay", "delete", "empty trash", "replace",
+        "send", "post", "publish", "buy", "buy now", "purchase", "place order", "order now", "complete order",
+        "checkout", "check out", "pay", "transfer", "submit", "confirm", "delete", "remove", "erase",
+        "empty trash", "replace", "overwrite",
     ].map { words($0) }
 
     private static func words(_ text: String) -> [Substring] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }
     }
 
-    private static func hasRiskyName(_ control: Control) -> Bool {
-        let name = words(control.name)
-        return riskyNames.contains { risky in
-            name.indices.contains { name[$0...].starts(with: risky) }
+    /// Whole-word match: true if any phrase appears as consecutive words of the text.
+    private static func contains(_ text: String, anyOf phrases: [[Substring]]) -> Bool {
+        let words = words(text)
+        return phrases.contains { phrase in
+            words.indices.contains { words[$0...].starts(with: phrase) }
         }
+    }
+
+    private static func hasRiskyName(_ control: Control) -> Bool {
+        contains(control.name, anyOf: riskyNames)
     }
 
     private static func isBlank(_ name: String) -> Bool {
@@ -148,10 +157,20 @@ public struct RiskPolicy: Sendable {
 
     // MARK: - Keys
 
+    /// Key combinations that need Allow: everywhere, or only in the listed apps.
+    private static let chords: [(keys: Set<String>, apps: Set<String>?, name: String, effect: String)] = [
+        (["cmd", "return"], nil, "Command-Return", "can send or submit something."),
+        (["cmd", "shift", "d"], mailApps, "Command-Shift-D", "sends the message."),
+        (["cmd", "delete"], ["com.apple.finder"], "Command-Delete", "removes the selected files."),
+        (["cmd", "v"], terminals, "Command-V", "pastes text, which can run a command."),
+    ]
+
     private static let keyAliases = [
         "enter": "return", "\n": "return", "\r": "return", "\r\n": "return", " ": "space",
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd",
         "control": "ctrl", "del": "delete", "backspace": "delete",
+        "kp_enter": "return", "numpad_enter": "return",
+        "cmd_l": "cmd", "cmd_r": "cmd", "command_l": "cmd", "command_r": "cmd",
     ]
 
     /// The only keys allowed on their own in a password field. Any other may type a character.
