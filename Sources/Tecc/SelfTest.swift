@@ -1,10 +1,14 @@
 import AppKit
+import Synchronization
 import TeccCore
 
-/// `Tecc --self-test`: works Tecc's own test window through the real
-/// controller and prints which kinds of action arrived.
+/// `Tecc --self-test`: works Tecc's own test windows through the real
+/// controller and prints which kinds of action arrived. Then a scripted model
+/// does the same with whole requests, through the bar, the gate and the images
+/// of the screen. These images do not leave the Mac.
 ///
 /// It only acts while its window is in front, and stops at the first problem.
+/// Leave the mouse alone meanwhile: moving it stops a request, as it should.
 @MainActor
 final class SelfTest: NSObject, NSApplicationDelegate {
     private struct Problem: Error {
@@ -12,17 +16,36 @@ final class SelfTest: NSObject, NSApplicationDelegate {
         init(_ text: String) { self.text = text }
     }
 
-    private nonisolated static let timeLimit = 60.0
+    /// A target of its own, which knows where it was clicked.
+    private final class Target: NSButton {
+        private(set) var hit: CGPoint?
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            hit = Screens.flipped(CGRect(origin: point, size: .zero)).origin
+        }
+    }
+
+    /// The model for the next request.
+    private final class Script: Sendable { let model = Mutex<ScriptedModel?>(nil) }
+
+    private nonisolated static let timeLimit = 120.0
+    private nonisolated static let longestStop = 250.0
     private static let title = "Tecc Self-Test"
     private static let pressName = "Press Here"
 
-    private let controller = ControllerProcess()
+    private let script = Script()
+    private lazy var assistant = Assistant(.init(
+        key: { "none" }, makeModel: { [script] _ in script.model.withLock { $0 } ?? ScriptedModel([]) }, worksOnTecc: true
+    ))
     private let pressButton = NSButton(title: pressName, target: nil, action: nil)
     private let clickButton = NSButton(title: "Click Here", target: nil, action: nil)
     private let field = NSTextField(string: "")
     private let scrollView = NSTextView.scrollableTextView()
     private var window: NSWindow?
     private var presses = 0, clicks = 0
+    private var skipped: [String] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // On another thread, so that it also ends a test that hangs. The
@@ -36,11 +59,11 @@ final class SelfTest: NSObject, NSApplicationDelegate {
             var passed = false
             do {
                 try await prepare()
-                let client = try await controller.start()
+                let client = try await assistant.startController()
                 for (name, step) in steps {
                     do {
                         try await step(client)
-                        results.append("\(name) ok")
+                        results.append(skipped.contains(name) ? "\(name) skipped" : "\(name) ok")
                     } catch {
                         results.append("\(name) failed: \(Self.describe(error))")
                         throw error
@@ -50,23 +73,36 @@ final class SelfTest: NSObject, NSApplicationDelegate {
             } catch {
                 if results.isEmpty { results.append("stopped: \(Self.describe(error))") }
             }
-            controller.stopBeforeQuitting()
+            await assistant.quit()
             Self.report(results.joined(separator: ", "))
             exit(passed ? 0 : 1)
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        controller.stopBeforeQuitting()
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await assistant.quit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
-    private var steps: [(String, (NOCAClient) async throws -> Void)] {
-        [("press", press), ("type", type), ("click", click), ("scroll", scroll)]
+    private var steps: [(String, (any MacControl) async throws -> Void)] {
+        [
+            ("press", press), ("type", type), ("click", click), ("scroll", scroll),
+            ("click on the main display", { _ in try await self.clickOnDisplay(0) }),
+            (Self.secondDisplay, { _ in try await self.clickOnDisplay(1) }),
+            ("click under the bar", { _ in try await self.clickUnderBar() }),
+            ("excluded window absent", { _ in try await self.leaveOutExcluded() }),
+            ("quick stop", stop),
+        ]
     }
+
+    private static let secondDisplay = "click on the second display"
 
     // MARK: - Steps
 
-    private func press(_ client: NOCAClient) async throws {
+    private func press(_ client: any MacControl) async throws {
         try await act(client, until: { self.presses == 1 }) { state in
             let buttons = state.controls.filter { $0.name == Self.pressName && $0.actions.contains("press") }
             guard buttons.count == 1 else { throw Problem("the button was not found in the window") }
@@ -74,16 +110,16 @@ final class SelfTest: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func type(_ client: NOCAClient) async throws {
+    private func type(_ client: any MacControl) async throws {
         guard window?.makeFirstResponder(field) == true else { throw Problem("the field did not take the keyboard") }
         try await act(client, until: { self.field.currentEditor()?.string == "hello" }) { _ in .type("hello") }
     }
 
-    private func click(_ client: NOCAClient) async throws {
+    private func click(_ client: any MacControl) async throws {
         try await act(client, until: { self.clicks == 1 }) { _ in .click(try self.center(of: self.clickButton)) }
     }
 
-    private func scroll(_ client: NOCAClient) async throws {
+    private func scroll(_ client: any MacControl) async throws {
         let start = scrollView.contentView.bounds.minY
         try await act(client, until: { self.scrollView.contentView.bounds.minY > start }) { _ in
             .scroll(at: try self.center(of: self.scrollView), direction: .down, amount: 3)
@@ -92,7 +128,7 @@ final class SelfTest: NSObject, NSApplicationDelegate {
 
     /// Looks, acts once, and waits for the window to show the effect.
     private func act(
-        _ client: NOCAClient, until happened: () -> Bool, choose: (ScreenState) throws -> MacAction
+        _ client: any MacControl, until happened: () -> Bool, choose: (ScreenState) throws -> MacAction
     ) async throws {
         try checkInFront()
         let state = try await client.look()
@@ -107,6 +143,142 @@ final class SelfTest: NSObject, NSApplicationDelegate {
         case .unknown: throw Problem("it is not known whether it happened")
         }
         guard try await wait(for: happened) else { throw Problem("nothing changed in the window") }
+    }
+
+    // MARK: - Whole requests
+
+    private func clickOnDisplay(_ index: Int) async throws {
+        let displays = Screens.displays()
+        guard displays.indices.contains(index) else {
+            skipped.append(Self.secondDisplay)
+            return
+        }
+        let area = Screens.flipped(displays[index].frame)
+        let (window, target) = makeTarget(around: CGPoint(x: area.midX + area.width / 5, y: area.midY + area.height / 5))
+        defer { window.close() }
+        try await request(target, in: window)
+    }
+
+    private func clickUnderBar() async throws {
+        assistant.open()
+        let bar = assistant.bar.frame
+        let (window, target) = makeTarget(around: CGPoint(x: bar.midX, y: bar.midY))
+        defer { window.close() }
+        try await request(target, in: window)
+        guard assistant.bar.frame != bar else { throw Problem("the bar did not move") }
+    }
+
+    /// Has the scripted model click the target, and checks where the click arrived.
+    /// It also shows that what the controller sends does not stop a request.
+    private func request(_ target: Target, in window: NSWindow) async throws {
+        self.window?.orderOut(nil)
+        // With its indicator, since images of the screen are taken.
+        assistant.open()
+        window.makeKeyAndOrderFront(nil)
+        guard try await wait(for: { NSApp.isActive && window.isKeyWindow }) else { throw Problem("the target is not in front") }
+        let center = Self.center(of: target, in: window)
+        guard let display = ScreenGeometry.display(
+            showing: Screens.flipped(window.frame), in: Screens.displays()
+        )?.frame else { throw Problem("there is no display") }
+        let model = ScriptedModel([
+            ("look", [:]),
+            ("click", [
+                "x": Int(((center.x - display.minX) / display.width * 1000).rounded()),
+                "y": Int(((center.y - display.minY) / display.height * 1000).rounded()),
+                "risky": false, "why": "The self-test clicks its target.",
+            ]),
+        ])
+        script.model.withLock { $0 = model }
+        guard assistant.desk.send("Self-test") else { throw Problem("the request was not taken") }
+        // The bar has given up the keyboard.
+        window.makeKeyAndOrderFront(nil)
+        await assistant.desk.waitForEnd(atMost: .seconds(25))
+        if let problem = model.problem { throw Problem(problem) }
+        switch assistant.latest {
+        case .finished: break
+        case .stopped(let reason): throw Problem("it was stopped (\(reason)); the mouse has to be left alone")
+        case .failed(let why): throw Problem(why)
+        default: throw Problem("the request did not end")
+        }
+        guard !assistant.latch.isStopped else { throw Problem("the controller's own events stopped it") }
+        guard try await wait(for: { target.hit != nil }), let hit = target.hit else { throw Problem("no click arrived") }
+        let distance = hypot(hit.x - center.x, hit.y - center.y)
+        guard distance <= 4 else { throw Problem("the click was \(Int(distance.rounded())) points off") }
+    }
+
+    /// Tecc's own window stands in for one of an excluded app. It has to be in
+    /// the image when Tecc is not excluded, or its absence would prove nothing.
+    private func leaveOutExcluded() async throws {
+        assistant.bar.hide()
+        guard let area = NSScreen.screens.first?.visibleFrame else { throw Problem("there is no display") }
+        let (window, target) = makeTarget(around: CGPoint(x: area.midX, y: area.midY))
+        defer { window.close() }
+        target.isHidden = true
+        window.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+        window.makeKeyAndOrderFront(nil)
+        guard try await wait(for: { NSApp.isActive && window.isKeyWindow }) else { throw Problem("the window is not in front") }
+        try await Task.sleep(for: .milliseconds(300))
+        let place = Self.center(of: target, in: window)
+        let all = ActionGate.defaultExclusions
+        guard try await isMagenta(at: place, excluding: all.subtracting(["local.tecc.app"])) else {
+            throw Problem("the window was not in the image that should have it")
+        }
+        guard try await !isMagenta(at: place, excluding: all) else { throw Problem("the window was in the image") }
+    }
+
+    private func isMagenta(at place: CGPoint, excluding excluded: Set<String>) async throws -> Bool {
+        guard let shot = await ScreenCapture(excluded: ExcludedApps(excluded)).capture(),
+              let image = NSBitmapImageRep(data: shot.jpeg) else { throw Problem("there was no image of the screen") }
+        let frame = shot.display.frame
+        guard let color = image.colorAt(
+            x: Int((place.x - frame.minX) / frame.width * Double(image.pixelsWide)),
+            y: Int((place.y - frame.minY) / frame.height * Double(image.pixelsHigh))
+        )?.usingColorSpace(.sRGB) else { throw Problem("the image could not be read") }
+        // Displays and JPEG change colours a little.
+        return color.redComponent > 0.7 && color.greenComponent < 0.4 && color.blueComponent > 0.7
+    }
+
+    /// How long it takes until a long piece of typing has ended after a stop.
+    private func stop(_ client: any MacControl) async throws {
+        window?.makeKeyAndOrderFront(nil)
+        guard try await wait(for: { self.isInFront }), window?.makeFirstResponder(field) == true else {
+            throw Problem("the field did not take the keyboard")
+        }
+        func length() -> Int { field.currentEditor()?.string.count ?? 0 }
+        let state = try await client.look()
+        try checkInFront()
+        let text = String(repeating: "stop test ", count: 500)
+        let before = length()
+        assistant.latch.resumeByUser()
+        let typing = Task { await client.perform(.type(text), in: state) }
+        guard try await wait(for: { length() != before }) else { throw Problem("nothing was typed") }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        assistant.latch.stop(.button)
+        _ = await typing.value
+        let milliseconds = (clock.now - start) / .milliseconds(1)
+        Self.report("stop took \(Int(milliseconds.rounded())) ms")
+        // What was sent before the stop may still arrive.
+        try await Task.sleep(for: .milliseconds(200))
+        let typed = length()
+        try await Task.sleep(for: .milliseconds(300))
+        guard length() == typed, typed < text.count else { throw Problem("the typing went on") }
+        guard milliseconds <= Self.longestStop else { throw Problem("it took longer than \(Int(Self.longestStop)) ms") }
+    }
+
+    /// A small window with a target in its middle, there on the screen.
+    private func makeTarget(around middle: CGPoint) -> (NSWindow, Target) {
+        let target = Target(title: "Target", target: nil, action: nil)
+        target.frame = NSRect(x: 100, y: 45, width: 100, height: 30)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        content.addSubview(target)
+        let window = NSWindow(contentRect: content.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = Self.title + " Target"
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        window.setFrameOrigin(NSPoint(x: (middle.x - 150).rounded(), y: (middle.y - 60).rounded()))
+        return (window, target)
     }
 
     // MARK: - The window
@@ -157,9 +329,13 @@ final class SelfTest: NSObject, NSApplicationDelegate {
     /// The middle of a view, measured as the controller does: from the top
     /// left corner of the main screen.
     private func center(of view: NSView) throws -> CGPoint {
-        guard let window, let mainScreen = NSScreen.screens.first else { throw Problem("there is no window") }
-        let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
-        return CGPoint(x: frame.midX, y: mainScreen.frame.maxY - frame.midY)
+        guard let window else { throw Problem("there is no window") }
+        return Self.center(of: view, in: window)
+    }
+
+    private static func center(of view: NSView, in window: NSWindow) -> CGPoint {
+        let frame = Screens.flipped(window.convertToScreen(view.convert(view.bounds, to: nil)))
+        return CGPoint(x: frame.midX, y: frame.midY)
     }
 
     private func wait(for condition: () -> Bool) async throws -> Bool {

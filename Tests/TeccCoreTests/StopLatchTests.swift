@@ -17,6 +17,27 @@ private final class Recorder: Sendable {
 }
 
 struct StopLatchTests {
+    // MARK: - Waiting
+
+    @Test func waitingEndsWithTheTimeOrAStop() async {
+        let latch = StopLatch { _ in }
+        #expect(await latch.waitForStop {} == false)
+        #expect(await latch.waitForStop(upTo: .milliseconds(5)) == false)
+        #expect(latch.listenerCount == 0)
+        let wait = Task { await latch.waitForStop(upTo: .seconds(60)) }
+        for _ in 0..<1000 where latch.listenerCount == 0 { try? await Task.sleep(for: .milliseconds(1)) }
+        latch.stop(.button)
+        #expect(await wait.value)
+        #expect(await latch.waitForStop(upTo: .seconds(60)))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func waitingEndsWithTheTask() async {
+        let latch = StopLatch { _ in }
+        let wait = Task { await latch.waitForStop(upTo: .seconds(600)) }
+        wait.cancel()
+        #expect(await wait.value == false)
+    }
+
     // MARK: - Latch
 
     private func all(_ stops: AsyncStream<StopReason>) async -> [StopReason] {

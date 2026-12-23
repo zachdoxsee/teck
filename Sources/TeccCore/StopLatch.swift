@@ -65,6 +65,25 @@ public final class StopLatch: Sendable {
         return stream
     }
 
+    /// Waits, but not beyond a stop. True if there was one, now or before.
+    /// Also ends early when the caller's task is cancelled.
+    public func waitForStop(upTo time: Duration) async -> Bool {
+        await waitForStop { try await Task.sleep(for: time) }
+    }
+
+    func waitForStop(orEndOf sleep: @escaping @Sendable () async throws -> Void) async -> Bool {
+        let stops = nextStop()
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await stops.contains { _ in true } }
+            group.addTask {
+                try? await sleep()
+                return false
+            }
+            defer { group.cancelAll() }
+            return await group.next() == true || isStopped
+        }
+    }
+
     var listenerCount: Int { state.withLock { $0.listeners.count } }
 
     public func resumeByUser() {

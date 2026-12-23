@@ -2,7 +2,9 @@
 
 A native Mac app that will carry out typed requests on your Mac through a live AI model.
 
-This is early work. So far it opens a window that shows which macOS access is missing and asks for it. It does not yet carry out requests.
+This is early work. Its window shows which macOS access is missing and stores your Gemini API key in the login keychain. Press Option-Space in any app and type a request.
+
+While a request runs, Tecc sends about one image a second of the display you are working on to Google, and the bar shows "Sharing screen". Passwords, Keychain Access, 1Password, Bitwarden and Tecc itself are left out of the images. Moving the mouse, pressing Escape twice, Stop or Close ends the request.
 
 ## Build
 

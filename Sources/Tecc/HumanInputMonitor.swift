@@ -15,10 +15,14 @@ import TeccCore
 @MainActor
 final class HumanInputMonitor {
     private let latch: StopLatch
+    private let mouse: MousePause
     private var tap: TapThread?
 
-    init(latch: StopLatch) {
+    /// `mouse` says when moving the mouse does not count, which is only while
+    /// the user is asked for Allow.
+    init(latch: StopLatch, mouse: MousePause) {
         self.latch = latch
+        self.mouse = mouse
     }
 
     isolated deinit {
@@ -41,7 +45,7 @@ final class HumanInputMonitor {
         // Without this access macOS may still create the tap, with the key
         // events silently removed. This only checks; it shows no prompt.
         guard CGPreflightListenEventAccess() else { return false }
-        tap = TapThread(latch: latch)
+        tap = TapThread(latch: latch, mouse: mouse)
         if isRunning { return true }
         stop()
         return false
@@ -71,11 +75,11 @@ private final class TapThread: Sendable {
     private let finished = DispatchSemaphore(value: 0)
 
     /// Returns when the tap is listening, or nil if it cannot be created.
-    init?(latch: StopLatch) {
+    init?(latch: StopLatch, mouse: MousePause) {
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [self] in
             defer { finished.signal() }
-            let handler = TapHandler(latch: latch)
+            let handler = TapHandler(latch: latch, mouse: mouse)
             // The handler must outlive the tap, which holds it unretained.
             withExtendedLifetime(handler) {
                 guard let port = handler.makePort() else {
@@ -122,11 +126,13 @@ private final class TapHandler {
     private static let escapeKeyCode: Int64 = 53
 
     private let latch: StopLatch
+    private let mouse: MousePause
     private var detector = HumanInputDetector()
     private var port: CFMachPort?
 
-    init(latch: StopLatch) {
+    init(latch: StopLatch, mouse: MousePause) {
         self.latch = latch
+        self.mouse = mouse
     }
 
     func makePort() -> CFMachPort? {
@@ -156,12 +162,11 @@ private final class TapHandler {
             // this; .button is the plain "stop now" one.
             reason = .button
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            reason = detector.mouse(
-                dx: event.getDoubleValueField(.mouseEventDeltaX),
-                dy: event.getDoubleValueField(.mouseEventDeltaY),
-                sourcePID: event.getIntegerValueField(.eventSourceUnixProcessID),
-                at: ProcessInfo.processInfo.systemUptime
-            )
+            let dx = event.getDoubleValueField(.mouseEventDeltaX), dy = event.getDoubleValueField(.mouseEventDeltaY)
+            let sourcePID = event.getIntegerValueField(.eventSourceUnixProcessID)
+            let time = ProcessInfo.processInfo.systemUptime
+            guard mouse.counts(dx: dx, dy: dy, sourcePID: sourcePID, at: time) else { return }
+            reason = detector.mouse(dx: dx, dy: dy, sourcePID: sourcePID, at: time)
         case .keyDown:
             // Nothing about any other key is kept.
             guard event.getIntegerValueField(.keyboardEventKeycode) == Self.escapeKeyCode,
