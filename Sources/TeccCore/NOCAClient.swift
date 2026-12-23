@@ -385,15 +385,12 @@ public final class NOCAClient: MacControl {
         return ["point": ["space": "desktop_px", "x": point.x, "y": point.y]]
     }
 
-    /// The keys as `RiskPolicy` judged them, each once, held keys first.
+    /// The keys as `RiskPolicy` judged them and the approval showed them.
     ///
     /// The controller calls the Mac's delete key "backspace". Its "delete" is
     /// the one that deletes forwards.
     private static func controllerKeys(_ names: [String]) -> [String] {
-        var keys: [String] = []
-        for key in RiskPolicy.normalise(names) where !keys.contains(key) { keys.append(key) }
-        let held: Set = ["cmd", "ctrl", "option", "shift", "function"]
-        return (keys.filter(held.contains) + keys.filter { !held.contains($0) }).map { key in
+        RiskPolicy.pressed(names).map { key in
             switch key {
             case "delete": "backspace"
             case "forward_delete": "delete"

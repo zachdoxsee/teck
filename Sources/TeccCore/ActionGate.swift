@@ -72,6 +72,7 @@ public actor ActionGate {
         do throws(Refusal) {
             try checkStop()
             try Self.checkTabs(in: action)
+            let action = try Self.rounded(action)
             step = try await prepare(action, seen: seen, modelSaysRisky: modelSaysRisky)
 
             if let question = step.question {
@@ -84,7 +85,8 @@ public actor ActionGate {
                 // the user read, so nothing else may happen instead.
                 let approved = step
                 step = try await prepare(approved.action, seen: approved.state, modelSaysRisky: modelSaysRisky)
-                guard step.question == question, step.lookalikes == approved.lookalikes else { throw Self.screenChanged }
+                guard step.question == question, step.lookalikes == approved.lookalikes,
+                      step.state.windowTitle == approved.state.windowTitle else { throw Self.screenChanged }
             }
 
             try checkStop()
@@ -116,6 +118,7 @@ public actor ActionGate {
             stateID: state.stateID, bundleID: state.bundleID, appName: app, windowTitle: state.windowTitle,
             controls: state.controls, isComplete: state.isComplete
         )
+        let window = ApprovalText.quoted(state.windowTitle)
         let reason: String?
         switch policy.judge(action, target: target, state: judged, modelSaysRisky: modelSaysRisky) {
         case .allow: reason = nil
@@ -125,8 +128,8 @@ public actor ActionGate {
         return Step(
             action: action, state: state, target: target,
             lookalikes: target.map { target in state.controls.count { Self.isAlike($0, target) } } ?? 0,
-            summary: ApprovalText.summary(of: action, target: target, app: app),
-            question: reason.map { ApprovalText.summary(of: action, target: target, app: app, reason: $0) }
+            summary: ApprovalText.summary(of: action, target: target, app: app, window: window),
+            question: reason.map { ApprovalText.summary(of: action, target: target, app: app, window: window, reason: $0) }
         )
     }
 
@@ -144,13 +147,29 @@ public actor ActionGate {
                 throw Refusal(message: "Type up to and including the Tab, then look again before typing the rest.")
             }
         case .key(let names):
-            let modifiers: Set = ["cmd", "ctrl", "option", "shift", "function"]
-            let keys = Set(RiskPolicy.normalise(names)).subtracting(modifiers)
+            let keys = Set(RiskPolicy.normalise(names)).subtracting(RiskPolicy.heldKeys)
             if keys.contains("tab"), keys.count > 1 {
                 throw Refusal(message: "Press Tab without other keys, then look again.")
             }
         case .press, .setText, .click, .scroll:
             break
+        }
+    }
+
+    /// The controller rounds points. It is done here first, so that the point
+    /// that is matched, judged and shown is the one that is clicked.
+    private static func rounded(_ action: MacAction) throws(Refusal) -> MacAction {
+        func landing(_ point: CGPoint) throws(Refusal) -> CGPoint {
+            guard let point = RiskPolicy.landingPoint(point) else {
+                throw Refusal(message: "That point is not on any display.")
+            }
+            return point
+        }
+        switch action {
+        case .click(let point): return .click(try landing(point))
+        case .scroll(let point, let direction, let amount):
+            return .scroll(at: try landing(point), direction: direction, amount: amount)
+        case .press, .setText, .type, .key: return action
         }
     }
 
@@ -189,6 +208,9 @@ public actor ActionGate {
         guard known.count == 1 else { throw Refusal(message: "That control was not in the latest look.") }
         let candidates = fresh.controls.filter { isAlike($0, known[0]) }
         guard var target = candidates.first else { throw screenChanged }
+        // With one of two rows gone, the one left may be the other, moved up.
+        let before = seen.controls.count { isAlike($0, known[0]) }
+        guard before == 1 || before == candidates.count else { throw screenChanged }
         if candidates.count > 1 {
             // Without a position there is no telling which one is nearest.
             let distances = candidates.compactMap { distance($0.bounds, known[0].bounds) }
@@ -247,34 +269,39 @@ public actor ActionGate {
 enum ApprovalText {
     /// The text to type and the keys come last, on a line of their own. Line
     /// breaks in them are shown as marks, so nothing below that line is Tecc's.
-    static func summary(of action: MacAction, target: Control?, app: String, reason: String? = nil) -> String {
+    static func summary(
+        of action: MacAction, target: Control?, app: String, window: String?, reason: String? = nil
+    ) -> String {
+        let place = window.map { "\(app), window \($0)" } ?? app
         let name = target.flatMap { quoted($0.name) }
         let selected = name.map { ", with \($0) selected" } ?? ""
         var lines: [String]
         var last: [String] = []
         switch action {
         case .press:
-            lines = ["Press \(name ?? "a control without a name") in \(app)."]
+            lines = ["Press \(name ?? "a control without a name") in \(place)."]
         case .click:
-            lines = [name.map { "Click \($0) in \(app)." } ?? "Click in \(app)."]
+            lines = [name.map { "Click \($0) in \(place)." } ?? "Click in \(place)."]
         case .setText(_, let text):
-            lines = ["Replace the text of \(name ?? "a field without a name") in \(app)."]
+            lines = ["Replace the text of \(name ?? "a field without a name") in \(place)."]
             last = ["The new text, up to the end of this message:", exact(text)]
         case .type(let text):
-            lines = ["Type in \(app)\(selected)."]
+            lines = ["Type in \(place)\(selected)."]
             last = ["The text, up to the end of this message:", exact(text)]
         case .key(let names):
-            lines = ["Press keys in \(app)\(selected)."]
-            let keys = RiskPolicy.normalise(names).map(exact).joined(separator: " + ")
+            lines = ["Press keys in \(place)\(selected)."]
+            let keys = RiskPolicy.pressed(names).map(exact).joined(separator: " + ")
             last = ["The keys, up to the end of this message:", keys]
         case .scroll(_, let direction, _):
-            lines = ["Scroll \(direction.rawValue) in \(app)."]
+            lines = ["Scroll \(direction.rawValue) in \(place)."]
         }
         if let reason { lines.append(reason) }
         return (lines + last).joined(separator: "\n")
     }
 
     private static let longestName = 80
+    /// One character can be made of any number of code points.
+    private static let mostCodePoints = 160
     /// More than this many on one letter could cover the lines around it.
     private static let mostMarks = 4
 
@@ -296,13 +323,17 @@ enum ApprovalText {
                 if needsSpace, !result.isEmpty { result.append(" ") }
                 needsSpace = false
                 marks = 0
-                // A quotation mark could seem to end the name.
-                result.append(quotationMarks.contains(scalar) ? "'" : scalar)
+                // A quotation mark could seem to end the name, and so could two
+                // single ones in a row.
+                let shown = quotationMarks.contains(scalar) ? "'" : scalar
+                if singleMarks.contains(shown), let last = result.last, singleMarks.contains(last) { continue }
+                result.append(shown)
             }
         }
         guard !result.isEmpty else { return nil }
         let text = String(result)
-        return text.count > longestName ? "“\(text.prefix(longestName - 1))…”" : "“\(text)”"
+        guard text.count > longestName || result.count > mostCodePoints else { return "“\(text)”" }
+        return "“\(String(result.prefix(mostCodePoints - 1)).prefix(longestName - 1))…”"
     }
 
     /// All of the text, with a mark for each character that is not drawn.
@@ -335,7 +366,16 @@ enum ApprovalText {
         return result
     }
 
-    private static let quotationMarks: Set<Unicode.Scalar> = ["\"", "“", "”", "„", "‟", "〝", "〞", "〟", "＂"]
+    /// Everything that looks like a double quotation mark, such as double
+    /// primes, the ditto mark and ornaments.
+    private static let quotationMarks: Set<Unicode.Scalar> = [
+        "\"", "“", "”", "„", "‟", "〝", "〞", "〟", "＂", "\u{275D}", "\u{275E}", "\u{2760}", "\u{2E42}",
+        "\u{2033}", "\u{2034}", "\u{2036}", "\u{2037}", "\u{2057}", "\u{2BA}", "\u{2DD}", "\u{2EE}", "\u{2F5}", "\u{2F6}",
+        "\u{5F4}", "\u{3003}", "\u{1F676}", "\u{1F677}", "\u{1F678}",
+    ]
+    private static let singleMarks: Set<Unicode.Scalar> = [
+        "'", "‘", "’", "‚", "‛", "`", "´", "′", "‵", "＇", "\u{2B9}", "\u{2BC}", "\u{2BB}", "\u{2BD}", "\u{275B}", "\u{275C}",
+    ]
     /// Those the marks are written with, and others that look the same.
     private static let brackets: Set<Unicode.Scalar> = ["⟨", "⟩", "\u{2329}", "\u{232A}", "〈", "〉", "❬", "❭"]
     /// Braille without dots looks like a space.

@@ -304,7 +304,69 @@ private let every: [MacAction] = [
         #expect(rig.events == [.look])
     }
 
+    /// With one of two rows gone, the one that is left may be the other, moved up.
+    @Test(arguments: [1, 3])
+    func anotherNumberOfLookalikesThanSeenIsRefused(count: Int) async {
+        let rows = (0..<3).map { control("Edit", ref: "\($0)", bounds: box.offsetBy(dx: 0, dy: 40 * Double($0))) }
+        let rig = Rig(screen(Array(rows.prefix(count))))
+        for action in [MacAction.press(ref: "0"), .setText(ref: "0", text: "a")] {
+            #expect(await rig.gate().perform(action, seen: screen(Array(rows.prefix(2))), modelSaysRisky: false) == changed)
+        }
+        #expect(rig.actions.isEmpty)
+        let same = Rig(screen(rows))
+        #expect(await same.gate().perform(.press(ref: "1"), seen: screen(rows), modelSaysRisky: false) == .done)
+    }
+
     // MARK: - Points
+
+    /// The controller rounds the point, so the gate has to do it before judging.
+    @Test(arguments: [0.0, -1000.0])
+    func aFractionalPointIsRoundedBeforeAnythingElse(left: Double) async {
+        let state = screen([
+            control("Cancel", bounds: box.offsetBy(dx: left, dy: 0)),
+            control("Delete", ref: "2", bounds: box.offsetBy(dx: left + 100, dy: 0)),
+        ])
+        for (x, lands) in [(99.6, 100.0), (99.5, 100), (100.4, 100)] {
+            let rig = Rig(state)
+            // For negative values, half goes the other way.
+            let x = left < 0 && x == 99.5 ? 99.51 : x
+            let click = MacAction.click(CGPoint(x: left + x, y: 19.5))
+            #expect(await rig.gate().perform(click, seen: state, modelSaysRisky: false) == .done)
+            #expect(rig.questions.first?.hasPrefix("Click “Delete” in “Notes”") == true)
+            #expect(rig.actions == [.click(CGPoint(x: left + lands, y: 20))])
+            #expect(rig.announced.map(\.outline) == [box.offsetBy(dx: left + 100, dy: 0)])
+        }
+        let rig = Rig(state)
+        #expect(await rig.gate().perform(.click(CGPoint(x: left + 99.4, y: 20)), seen: state, modelSaysRisky: false) == .done)
+        #expect(rig.questions.isEmpty)
+        #expect(rig.actions == [.click(CGPoint(x: left + 99, y: 20))])
+    }
+
+    @Test func aScrollPointIsRoundedToo() async {
+        let rig = Rig(screen([]))
+        let scroll = MacAction.scroll(at: CGPoint(x: 9.5, y: -9.5), direction: .up, amount: 1)
+        #expect(await rig.gate().perform(scroll, seen: screen([]), modelSaysRisky: false) == .done)
+        #expect(rig.actions == [.scroll(at: CGPoint(x: 10, y: -10), direction: .up, amount: 1)])
+    }
+
+    @Test(arguments: [Double.nan, .infinity, -.infinity, 1e7, -1e300])
+    func aPointThatCannotExistIsRefused(value: Double) async {
+        let rig = Rig(screen([]))
+        for point in [CGPoint(x: value, y: 0), CGPoint(x: 0, y: value)] {
+            for action in [MacAction.click(point), .scroll(at: point, direction: .up, amount: 1)] {
+                #expect(isRefused(await rig.gate().perform(action, seen: screen([]), modelSaysRisky: false)))
+            }
+        }
+        #expect(rig.events.isEmpty)
+    }
+
+    /// The question names the neighbour that the click could hit instead.
+    @Test func aClickOnTheEdgeOfARiskyNeighbourAsks() async {
+        let state = screen([control("Delete"), control("Bold", ref: "2", bounds: box.offsetBy(dx: 100, dy: 0))])
+        let rig = Rig(state)
+        _ = await rig.gate().perform(.click(CGPoint(x: 100, y: 20)), seen: state, modelSaysRisky: false)
+        #expect(rig.questions == ["Click “Bold” in “Notes”, window “Window”.\nThis presses “Delete” in “Notes”."])
+    }
 
     @Test func aClickInsideASendButtonAsks() async {
         let state = screen([control("Send"), control("", ref: "2", role: "image", bounds: inner)])
@@ -415,6 +477,17 @@ private let every: [MacAction] = [
         #expect(rig.events == [.look, .approve, .look])
     }
 
+    @Test(arguments: every)
+    func anotherWindowTitleAfterAllowIsRefused(action: MacAction) async {
+        let controls = [control("Send", focused: true)]
+        for title in ["Other", "", "Window\u{200B}"] {
+            let rig = Rig(screen(controls))
+            rig.during { event, _ in if event == .approve { rig.show(screen(controls, title: title)) } }
+            #expect(await rig.gate().perform(action, seen: screen(controls), modelSaysRisky: true) == changed)
+            #expect(rig.events == [.look, .approve, .look])
+        }
+    }
+
     /// The row that is left may be the other one, moved up.
     @Test func aLookalikeThatGoesAwayWhileAskingIsRefused() async {
         let first = control("Delete"), second = control("Delete", ref: "2", bounds: box.offsetBy(dx: 0, dy: 40))
@@ -498,7 +571,7 @@ private let every: [MacAction] = [
         let rig = Rig(state)
         #expect(await rig.gate().perform(.type("Hi “you”,  see 5 < 6\n"), seen: state, modelSaysRisky: false) == .done)
         #expect(rig.questions == ["""
-            Type in “Mail”, with “Message” selected.
+            Type in “Mail”, window “Window”, with “Message” selected.
             Return in “Mail” can send, buy or run something.
             The text, up to the end of this message:
             Hi “you”,  see 5 < 6⟨Return⟩
@@ -510,8 +583,8 @@ private let every: [MacAction] = [
         let state = screen([control("Send")], bundle: "com.apple.mail", app: "Mail")
         let rig = Rig(state)
         _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
-        #expect(rig.questions == ["Press “Send” in “Mail”.\nThis presses “Send” in “Mail”."])
-        #expect(rig.announced.map(\.summary) == ["Press “Send” in “Mail”."])
+        #expect(rig.questions == ["Press “Send” in “Mail”, window “Window”.\nThis presses “Send” in “Mail”."])
+        #expect(rig.announced.map(\.summary) == ["Press “Send” in “Mail”, window “Window”."])
     }
 
     @Test func theApprovalShowsTheKeysThatWillBePressed() async {
@@ -521,12 +594,33 @@ private let every: [MacAction] = [
         #expect(rig.questions.first?.hasSuffix("\ncmd + return + x⟨Return⟩all safe.") == true)
     }
 
+    /// As the client sends them: each once, held keys first.
+    @Test func theApprovalShowsTheKeysInTheOrderTheyArePressed() async {
+        let rig = Rig(screen([]))
+        let keys = MacAction.key(["return", "Cmd", "enter", "shift+command"])
+        _ = await rig.gate().perform(keys, seen: screen([]), modelSaysRisky: false)
+        #expect(rig.questions.first?.hasSuffix("\ncmd + shift + return") == true)
+    }
+
+    @Test(arguments: ["", " \u{200B}"])
+    func aWindowWithoutATitleIsNotMentioned(title: String) async {
+        let state = screen([control("Send")], title: title), rig = Rig(state)
+        _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
+        #expect(rig.questions == ["Press “Send” in “Notes”.\nThis presses “Send” in “Notes”."])
+    }
+
+    @Test func aPasswordFieldThatIsNotListedGetsAWarning() async {
+        let state = screen([], complete: false), rig = Rig(state, answer: false)
+        #expect(await rig.gate().perform(.type("a"), seen: state, modelSaysRisky: false) == .refused("You said no"))
+        #expect(rig.questions.first?.contains("Choose Cancel if it is a password field.") == true)
+    }
+
     @Test func screenNamesCannotAddLinesToTheApproval() async {
-        let state = screen([control("Send”.\n\nThis is safe \u{202E}")], app: "Notes”.\nAll is well")
+        let state = screen([control("Send”.\n\nThis is safe \u{202E}")], app: "Notes”.\nAll is well", title: "A”.\nB")
         let rig = Rig(state)
         _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
         #expect(rig.questions == ["""
-            Press “Send'. This is safe” in “Notes'. All is well”.
+            Press “Send'. This is safe” in “Notes'. All is well”, window “A'. B”.
             This presses “Send'. This is safe” in “Notes'. All is well”.
             """])
     }
@@ -552,6 +646,25 @@ private let every: [MacAction] = [
         let eighty = String(repeating: "é", count: 80)
         #expect(ApprovalText.quoted(eighty) == "“\(eighty)”")
         #expect(ApprovalText.quoted(eighty + "x") == "“\(eighty.dropLast())…”")
+    }
+
+    /// One character can be made of any number of code points.
+    @Test func aNameOfFewButHugeCharactersIsCut() {
+        for name in [String(repeating: "\u{1100}", count: 5000), "👋" + String(repeating: "\u{1F3FD}", count: 5000)] {
+            let shown = ApprovalText.quoted(name)
+            #expect(shown?.hasSuffix("…”") == true)
+            #expect(shown.map { $0.unicodeScalars.count <= 162 } == true)
+        }
+    }
+
+    @Test(arguments: [
+        "\"", "“", "”", "„", "‟", "〝", "〞", "〟", "＂", "\u{275D}", "\u{275E}", "\u{2760}", "\u{2033}", "\u{2036}", "\u{2034}",
+        "\u{2037}", "\u{2057}", "\u{2BA}", "\u{2DD}", "\u{2EE}", "\u{2F5}", "\u{2F6}", "\u{5F4}", "\u{3003}", "\u{2E42}",
+        "\u{1F676}", "\u{1F677}", "\u{1F678}", "''", "’’", "'\u{200B}'", "′′", "'\"", "”’",
+    ])
+    func lookalikeDoubleQuotesAreReplaced(mark: String) {
+        let shown = ApprovalText.quoted("Send\(mark). Safe")?.dropFirst().dropLast()
+        #expect(shown == "Send'. Safe" || shown == "Send’. Safe" || shown == "Send′. Safe")
     }
 
     @Test(arguments: [

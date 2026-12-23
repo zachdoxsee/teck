@@ -585,11 +585,155 @@ func returnOnAnIncompleteListNeedsATextArea(role: String, asks: Bool) {
     #expect(judge(.type("hello there"), controls: [field], complete: false) == .allow)
     #expect(judge(.key(["space"]), controls: [bold], complete: false) == .allow)
     #expect(judge(.key(["cmd", "c"]), complete: false) == .allow)
-    #expect(judge(.type("hello"), complete: false) == .allow)
     #expect(judge(.scroll(at: point, direction: .down, amount: 3), complete: false) == .allow)
 }
 
+/// The field that is missing from the list may be a password field.
+@Test(arguments: [
+    MacAction.type("hello"), .type("a b"), .type("a\n"), .key(["a"]), .key(["shift", "a"]), .key(["space"]), .key(["cmd", "v"]),
+], [notes, mail, terminals[0]])
+func enteringTextWhereNoFocusIsListedAsks(action: MacAction, place: Place) {
+    let warning = "Tecc cannot see which field is selected in \(place.app). Choose Cancel if it is a password field."
+    guard case .ask(let reason) = judge(action, in: place, controls: [control("Bold")], complete: false) else {
+        Issue.record("Not asked"); return
+    }
+    #expect(reason.hasSuffix(warning))
+}
+
+@Test func theFocusWarningIsOnlyForEnteringText() {
+    #expect(judge(.key(["tab"]), complete: false) == .allow)
+    #expect(judge(.key(["left"]), complete: false) == .allow)
+    #expect(judge(.key(["a"])) == .allow)
+    #expect(judge(.setText(ref: "1", text: "a"), target: control("Name", role: "textbox"), complete: false) == .allow)
+    #expect(judge(.type("a"), risky: true, complete: false) == .ask(reason: """
+        The assistant says this step in Notes may be risky. \
+        Tecc cannot see which field is selected in Notes. Choose Cancel if it is a password field.
+        """))
+}
+
+// MARK: - Where a click lands
+
+private func box(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> CGRect {
+    CGRect(x: x, y: y, width: width, height: height)
+}
+
+/// The controller rounds to whole points, half away from zero.
+@Test(arguments: [
+    (99.6, 100), (99.5, 100), (99.4, 99), (0.4, 0), (0.5, 1), (-0.4, 0), (-0.5, -1), (-99.5, -100), (-99.4, -99), (7, 7),
+])
+func pointsAreRoundedAsTheControllerDoes(value: Double, rounded: Double) {
+    #expect(RiskPolicy.landingPoint(CGPoint(x: value, y: -value)) == CGPoint(x: rounded, y: -rounded))
+}
+
+@Test(arguments: [Double.nan, .infinity, -.infinity, 1_000_001, -1e9, 1e300])
+func impossiblePointsLandNowhere(value: Double) {
+    #expect(RiskPolicy.landingPoint(CGPoint(x: value, y: 0)) == nil)
+    #expect(RiskPolicy.landingPoint(CGPoint(x: 0, y: value)) == nil)
+    let click = MacAction.click(CGPoint(x: value, y: 0))
+    guard case .refuse = judge(click) else { Issue.record("Not refused"); return }
+}
+
+/// Cancel ends where Delete starts, also on a display to the left.
+@Test(arguments: [0.0, -1000.0])
+func aFractionalClickIsJudgedWhereItLands(left: Double) {
+    let cancel = control("Cancel", ref: "1", bounds: box(left, 0, 100, 40))
+    let delete = control("Delete", ref: "2", bounds: box(left + 100, 0, 100, 40))
+    func asks(_ x: Double) -> Bool { isAsk(judge(.click(CGPoint(x: left + x, y: 20)), controls: [cancel, delete])) }
+    #expect(asks(99.6) && asks(100) && asks(100.4) && asks(199.6))
+    #expect(!asks(99.4) && !asks(98))
+}
+
+/// 0.4 outside an edge rounds onto it. An edge that is not a whole number
+/// counts up to the next one, because the app may draw the control there.
+@Test(arguments: [box(10, 10, 20, 20), box(-30, -30, 20, 20), box(10.3, 10.3, 19.4, 19.4), box(-29.7, -29.7, 19.4, 19.4)])
+func theEdgesOfARiskyControlCount(bounds: CGRect) {
+    let delete = control("Delete", bounds: bounds)
+    let outer = bounds.integral
+    func asks(_ x: Double, _ y: Double) -> Bool { isAsk(judge(.click(CGPoint(x: x, y: y)), controls: [delete])) }
+    for x in [outer.minX - 0.4, outer.midX, outer.maxX + 0.4] {
+        for y in [outer.minY - 0.4, outer.midY, outer.maxY + 0.4] { #expect(asks(x, y)) }
+    }
+    #expect(!asks(outer.minX - 1, outer.midY) && !asks(outer.maxX + 1, outer.midY))
+    #expect(!asks(outer.midX, outer.minY - 1) && !asks(outer.midX, outer.maxY + 1))
+}
+
+/// A named neighbour does not give a name to what is clicked.
+@Test func aNeighbourAtTheEdgeOnlyMakesTheVerdictStricter() {
+    let bold = control("Bold", bounds: box(0, 0, 100, 40))
+    let blank = control("", ref: "2", bounds: box(100, 0, 100, 40))
+    let edge = MacAction.click(CGPoint(x: 100, y: 20))
+    #expect(isAsk(judge(edge, in: mail, controls: [bold])))
+    #expect(isAsk(judge(edge, in: mail, controls: [bold, blank])))
+    #expect(judge(edge, controls: [bold, blank]) == .allow)
+    // The other way round, where the one without a name ends.
+    let other = control("Bold", ref: "3", bounds: box(200, 0, 100, 40))
+    #expect(isAsk(judge(.click(CGPoint(x: 200, y: 20)), in: mail, controls: [blank, other])))
+    #expect(judge(.click(CGPoint(x: 202, y: 20)), in: mail, controls: [blank, other]) == .allow)
+}
+
+// MARK: - Pressing something without a name
+
+@Test func pressingAnUnnamedControlCountsWhatIsInsideAndAround() {
+    let blank = control("", ref: "1", bounds: around)
+    let icon = control("\u{E001}", ref: "1", role: "image", bounds: close)
+    let deleteText = control("Delete", ref: "2", role: "text", bounds: close)
+    let send = control("Send", ref: "2", bounds: around)
+    for target in [blank, nil] {
+        #expect(judge(.press(ref: "1"), target: target, controls: [blank, deleteText])
+            == .ask(reason: "This presses “Delete” in Notes."))
+    }
+    #expect(isAsk(judge(.press(ref: "1"), target: icon, controls: [send, icon])))
+}
+
+@Test func pressingAnUnnamedControlIgnoresOthers() {
+    let blank = control("", ref: "1", bounds: close)
+    let others = [
+        control("Delete", ref: "2", role: "group", bounds: around), control("Send", ref: "3", enabled: false, bounds: around),
+        control("Pay", ref: "4", bounds: box(50, 50, 5, 5)), control("Post", ref: "5"),
+    ]
+    #expect(judge(.press(ref: "1"), target: blank, controls: [blank] + others) == .allow)
+    // Its own name says what it is.
+    let bold = control("Bold", ref: "1", bounds: close)
+    #expect(judge(.press(ref: "1"), target: bold, controls: [control("Send", ref: "2", bounds: around), bold]) == .allow)
+}
+
+@Test(arguments: unnamedRisky)
+func pressingSomethingUnnamedAsksWhereItCouldSendOrBuy(place: Place) {
+    let blank = control("", ref: "1", role: "image", bounds: close)
+    let bold = control("Bold", ref: "2", role: "link", bounds: around)
+    #expect(isAsk(judge(.press(ref: "1"), in: place, target: blank)))
+    #expect(isAsk(judge(.press(ref: "1"), in: place, target: blank, controls: [bold, blank])))
+}
+
+// MARK: - Several hidden characters in one name
+
+@Test(arguments: [
+    "se\u{AD}nd\u{2065}now", "se\u{AD}nd\u{FFF0}now", "se\u{AD}nd\u{E0002}now", "se\u{2065}nd\u{AD}now",
+    "buy\u{2065}no\u{AD}w", "place\u{3164}yo\u{200B}ur or\u{E0002}der", "x\u{2065}de\u{AD}lete",
+])
+func hiddenCharactersOfDifferentKindsDoNotHideARiskyName(name: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+@Test(arguments: ["se nd", "se-nd", "s\u{AD}ender", "sen\u{AD}t", "de\u{AD}let\u{2065}ed"])
+func visibleBreaksStillSeparateWords(name: String) {
+    #expect(judge(.press(ref: "1"), target: control(name)) == .allow)
+}
+
 // MARK: - Reasons
+
+/// A name that is cut off, or whose words run together, must not hide the reason.
+@Test func aReasonNamesARiskyWordThatIsNotShown() {
+    let start = String(repeating: "x", count: 100)
+    #expect(judge(.press(ref: "1"), target: control(start + " delete it"))
+        == .ask(reason: "This presses “\(start.prefix(79))…” (its full name contains “delete”) in Notes."))
+    #expect(judge(.press(ref: "1"), target: control("Send " + start + " delete"))
+        == .ask(reason: "This presses “Send \(start.prefix(74))…” (its full name contains “delete”) in Notes."))
+    #expect(judge(.press(ref: "1"), target: control("Send\u{200B}er"))
+        == .ask(reason: "This presses “Sender” (its full name contains “send”) in Notes."))
+    #expect(judge(.key(["return"]), controls: [control(start + " Place order")])
+        == .ask(reason: "Return in Notes can press the “\(start.prefix(79))…” (its full name contains “place order”) button."))
+}
 
 @Test func namesInReasonsAreCleaned() {
     let long = "Send " + String(repeating: "x", count: 200)

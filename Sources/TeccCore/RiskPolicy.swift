@@ -16,11 +16,21 @@ public struct RiskPolicy: Sendable {
         // What the action touches: the caller's target, the same control as last seen on
         // screen and, for keyboard input, whatever has the focus.
         var touched = target.map { [$0] } ?? []
+        // What it may touch as well. These only ever make the verdict stricter.
+        var nearby: [Control] = []
         var keys: Set<String> = []
         var typed = ""
         switch action {
         case .press(let ref):
             touched += state.controls.filter { $0.ref == ref }
+            // Without a name of its own, it is what is drawn in it, or what it is drawn in.
+            for blank in touched where Self.isBlank(blank.name) {
+                guard let bounds = blank.bounds?.integral else { continue }
+                nearby += state.controls.filter { other in
+                    guard other.enabled, !Self.isContainer(other), let around = other.bounds?.integral else { return false }
+                    return around.contains(bounds) || bounds.contains(around)
+                }
+            }
         case .setText(let ref, _):
             touched += state.controls.filter { $0.ref == ref || $0.focused }
         case .type(let text):
@@ -29,11 +39,17 @@ public struct RiskPolicy: Sendable {
         case .key(let names):
             touched += state.controls.filter(\.focused)
             keys = Set(Self.normalise(names))
-        case .click(let point):
+        case .click(let given):
+            guard let point = Self.landingPoint(given) else {
+                return .refuse(reason: "That point is not on any display.")
+            }
             // A click lands on everything stacked under the point, such as an icon and the
             // button around it, so all of them count.
             touched += state.controls.filter { $0.enabled && $0.bounds?.contains(point) == true }
             touched.removeAll(where: Self.isContainer)
+            nearby = state.controls.filter {
+                $0.enabled && !Self.isContainer($0) && $0.bounds.map { Self.isAtEdge(point, of: $0) } == true
+            }
         case .scroll:
             break
         }
@@ -44,22 +60,28 @@ public struct RiskPolicy: Sendable {
             return .refuse(reason: "\(place) is a password field. Tecc never types into password fields.")
         }
 
-        if let reason = askReason(action, touched: touched, keys: keys, typed: typed, state: state) {
-            return .ask(reason: reason)
-        }
-        if modelSaysRisky {
+        var reasons: [String] = []
+        if let reason = askReason(action, touched: touched, nearby: nearby, keys: keys, typed: typed, state: state) {
+            reasons.append(reason)
+        } else if modelSaysRisky {
             let name = touched.first { !Self.isBlank($0.name) }.map { " on \(Self.shown($0))" } ?? ""
-            return .ask(reason: "The assistant says this step\(name) in \(state.appName) may be risky.")
+            reasons.append("The assistant says this step\(name) in \(state.appName) may be risky.")
         }
-        return .allow
+        // The missing one may be a password field.
+        if case .setText = action {} else if Self.entersText(action, keys: keys), Self.isFocusMissing(state) {
+            reasons.append("""
+                Tecc cannot see which field is selected in \(state.appName). Choose Cancel if it is a password field.
+                """)
+        }
+        return reasons.isEmpty ? .allow : .ask(reason: reasons.joined(separator: " "))
     }
 
     private func askReason(
-        _ action: MacAction, touched: [Control], keys: Set<String>, typed: String, state: ScreenState
+        _ action: MacAction, touched: [Control], nearby: [Control], keys: Set<String>, typed: String, state: ScreenState
     ) -> String? {
         let app = state.appName
         let bundle = state.bundleID
-        let risky = touched.first { Self.hasRiskyName($0) }
+        let risky = (touched + nearby).first { Self.hasRiskyName($0) }
 
         switch action {
         case .press, .click:
@@ -67,12 +89,15 @@ public struct RiskPolicy: Sendable {
             if bundle == Self.systemSettings { return "This changes something in \(app)." }
             // The name of an area says nothing about what is clicked inside it.
             let parts = touched.filter { !Self.isDerivedContainer($0) }
-            let isUnnamed = parts.allSatisfy { Self.isBlank($0.name) }
+            var isUnnamed = parts.allSatisfy { Self.isBlank($0.name) }
+            if case .click = action, nearby.contains(where: { $0.role == "button" && Self.isBlank($0.name) }) {
+                isUnnamed = true
+            }
             if isUnnamed, Self.unnamedClicksCanSend(state) {
                 return "This clicks something without a name in \(app), which could send or buy something."
             }
             // Any button on a payment page may buy, whatever it is called.
-            if Self.isShopping(state), parts.isEmpty || parts.contains(where: { $0.role == "button" }) {
+            if Self.isShopping(state), parts.isEmpty || (parts + nearby).contains(where: { $0.role == "button" }) {
                 let name = parts.first { !Self.isBlank($0.name) }.map(Self.shown) ?? "something"
                 return "This presses \(name) on a payment page in \(app), which could buy something."
             }
@@ -107,7 +132,7 @@ public struct RiskPolicy: Sendable {
                 return "This presses Tab and then Space or Return in \(app), which can press a different button."
             }
             let focused = state.controls.filter(\.focused)
-            let isFocusMissing = !state.isComplete && focused.isEmpty
+            let isFocusMissing = Self.isFocusMissing(state)
             // In a text field, Space only types a space. Not in a "combobox", which
             // can be a pop-up menu that Space opens.
             if !isFocusMissing, !touched.isEmpty, touched.allSatisfy({ ["textbox", "textarea"].contains($0.role) }) {
@@ -142,7 +167,30 @@ public struct RiskPolicy: Sendable {
         return nil
     }
 
+    // MARK: - Points
+
+    /// The whole point that the controller clicks or scrolls at: it rounds to
+    /// the nearest, half away from zero. Nil for a point no display can have.
+    static func landingPoint(_ point: CGPoint) -> CGPoint? {
+        let limit = 1_000_000.0
+        guard abs(point.x) <= limit, abs(point.y) <= limit else { return nil }  // Not for NaN either.
+        return CGPoint(x: point.x.rounded(.toNearestOrAwayFromZero), y: point.y.rounded(.toNearestOrAwayFromZero))
+    }
+
+    /// Whether a click at a whole point just outside the bounds may still hit
+    /// the control: on the far edges, or where the app rounds the bounds itself.
+    private static func isAtEdge(_ point: CGPoint, of bounds: CGRect) -> Bool {
+        let outer = bounds.integral
+        return !bounds.contains(point) && outer.minX <= point.x && point.x <= outer.maxX
+            && outer.minY <= point.y && point.y <= outer.maxY
+    }
+
     // MARK: - Controls
+
+    /// No control has the focus, but one that was not read may.
+    private static func isFocusMissing(_ state: ScreenState) -> Bool {
+        !state.isComplete && !state.controls.contains(where: \.focused)
+    }
 
     private static let containerRoles: Set<String> = [
         "application", "window", "dialog", "sheet", "popover", "group", "split_group", "scroll_area",
@@ -184,7 +232,7 @@ public struct RiskPolicy: Sendable {
     private static let shoppingTitles = ["checkout", "check out", "cart", "payment", "payments"].map { words($0) }
 
     private static func isShopping(_ state: ScreenState) -> Bool {
-        contains(state.windowTitle, anyOf: shoppingTitles)
+        !matches(in: state.windowTitle, of: shoppingTitles).isEmpty
     }
 
     private static func unnamedClicksCanSend(_ state: ScreenState) -> Bool {
@@ -208,33 +256,61 @@ public struct RiskPolicy: Sendable {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }
     }
 
-    /// Drops characters that are not drawn, such as soft hyphens and fillers.
-    private static func visible(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter {
-            $0.properties.generalCategory != .format && !$0.properties.isVariationSelector
-                && !$0.properties.isDefaultIgnorableCodePoint
-        }))
+    /// Characters that are not drawn, such as soft hyphens and fillers.
+    private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .format || scalar.properties.isVariationSelector
+            || scalar.properties.isDefaultIgnorableCodePoint
     }
 
-    /// A control's name as reasons show it.
+    private static func visible(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHidden($0) }))
+    }
+
+    /// A control's name as reasons show it. A risky word that was cut off, or
+    /// that ran into another one, is added.
     private static func shown(_ control: Control) -> String {
-        ApprovalText.quoted(control.name) ?? "something without a name"
+        guard let name = ApprovalText.quoted(control.name) else { return "something without a name" }
+        let visible = matches(in: name, of: riskyNames)
+        let hidden = matches(in: control.name, of: riskyNames).filter { !visible.contains($0) }
+        guard !hidden.isEmpty else { return name }
+        return "\(name) (its full name contains \(hidden.map { "“\($0.joined(separator: " "))”" }.joined(separator: ", ")))"
     }
 
     private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool { Character(scalar).isNewline }
 
-    /// Whole-word match: true if any phrase appears as consecutive words of the text.
-    /// Hidden characters are tried both as nothing and as a break between words.
-    private static func contains(_ text: String, anyOf phrases: [[Substring]]) -> Bool {
-        [words(text), words(visible(text))].contains { words in
-            phrases.contains { phrase in
-                words.indices.contains { words[$0...].starts(with: phrase) }
+    /// The phrases that appear as consecutive whole words of the text. Each
+    /// hidden character may be nothing or a break between words.
+    private static func matches(in text: String, of phrases: [[Substring]]) -> [[Substring]] {
+        // The pieces of words between breaks and hidden characters.
+        var pieces: [(text: Substring, followsHidden: Bool)] = []
+        var endsInWord = false
+        for run in text.unicodeScalars.split(whereSeparator: isHidden) {
+            let run = String(run), found = words(run)
+            let startsInWord = run.first.map { $0.isLetter || $0.isNumber } == true
+            for (index, piece) in found.enumerated() {
+                pieces.append((piece, index == 0 && startsInWord && endsInWord))
+            }
+            endsInWord = run.last.map { $0.isLetter || $0.isNumber } == true
+        }
+        return phrases.filter { phrase in
+            pieces.indices.contains { start in
+                var next = start
+                for word in phrase {
+                    var rest = word
+                    repeat {
+                        guard next < pieces.count, rest.starts(with: pieces[next].text),
+                              rest.startIndex == word.startIndex || pieces[next].followsHidden else { return false }
+                        rest = rest.dropFirst(pieces[next].text.count)
+                        next += 1
+                    } while !rest.isEmpty
+                }
+                return true
             }
         }
     }
 
     private static func hasRiskyName(_ control: Control) -> Bool {
-        contains(control.name, anyOf: riskyNames)
+        !matches(in: control.name, of: riskyNames).isEmpty
     }
 
     /// True when there is nothing to read: empty, spaces, invisible characters or an icon glyph.
@@ -269,12 +345,22 @@ public struct RiskPolicy: Sendable {
 
     /// Splits combinations such as "cmd+return", then trims, lower-cases and resolves aliases.
     /// The controller trims and lower-cases too, so "Return " presses Return.
-    /// `NOCAClient` sends these names, so that what was judged is what is pressed.
     static func normalise(_ names: [String]) -> [String] {
         let parts = names.flatMap { name in
             name.count > 1 ? name.split(separator: "+").map(String.init) : [name]
         }
         return parts.map(keyName)
+    }
+
+    /// Keys that are held while the others are pressed.
+    static let heldKeys: Set = ["cmd", "ctrl", "option", "shift", "function"]
+
+    /// The normalised keys as they are pressed: each once, held keys first.
+    /// `NOCAClient` sends these and the approval shows them.
+    static func pressed(_ names: [String]) -> [String] {
+        var keys: [String] = []
+        for key in normalise(names) where !keys.contains(key) { keys.append(key) }
+        return keys.filter(heldKeys.contains) + keys.filter { !heldKeys.contains($0) }
     }
 
     private static func keyName(_ part: String) -> String {
