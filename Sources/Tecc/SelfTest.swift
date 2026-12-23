@@ -50,14 +50,14 @@ final class SelfTest: NSObject, NSApplicationDelegate {
             } catch {
                 if results.isEmpty { results.append("stopped: \(Self.describe(error))") }
             }
-            controller.stop()
+            controller.stopBeforeQuitting()
             Self.report(results.joined(separator: ", "))
             exit(passed ? 0 : 1)
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        controller.stop()
+        controller.stopBeforeQuitting()
     }
 
     private var steps: [(String, (NOCAClient) async throws -> Void)] {

@@ -169,34 +169,84 @@ private final class Gate: Sendable {
     }
 }
 
-private func snapshot(id: String, root: String = "root_ax_window") -> String {
+/// A look at one window, as the controller words it.
+private func snapshot(
+    id: String, outline: [String] = [saveButton, passwordField], retained: Int? = nil, cutOff: Int = 0,
+    truncation: String = #"{"truncated":false,"frontier_refs":[]}"#
+) -> String {
     """
     {"retained":true,"state":{
-      "header":{"state_id":"\(id)","lane":"semantic","root_id":"\(root)","root_generation":1},
-      "outline":[
-        {"ref":"@e1","depth":1,"role":"button","name":{"status":"present","value":"Save"},
-         "actions":["press"],"bounds":{"x":10,"y":20.5,"width":80,"height":24},"enabled":false,"focused":true,"protected":false},
-        {"ref":"@e2","depth":1,"role":"text_field","name":{"status":"redacted","value":"hidden"},
-         "actions":["set_text","press"],"protected":true}
-      ]}}
+      "header":{"state_id":"\(id)","lane":"semantic","root_id":"root_ax_window","root_generation":1},
+      "outline":[\(outline.joined(separator: ","))],
+      "counts":{"retained_nodes":\(retained ?? outline.count),"returned_nodes":\(outline.count),
+                "filtered_nodes":0,"truncated_nodes":\(cutOff)},
+      "truncation":\(truncation)}}
     """
+}
+
+private let saveButton = """
+    {"ref":"@e1","depth":1,"role":"button","name":{"status":"present","value":"Save"},"actions":["press"],
+     "bounds":{"x":10,"y":20.5,"width":80,"height":24},"enabled":false,"focused":true,"protected":false}
+    """
+private let passwordField = """
+    {"ref":"@e2","depth":1,"role":"text_field","name":{"status":"redacted","value":"hidden"},
+     "actions":["set_text","press"],"protected":true}
+    """
+
+private func node(_ ref: String, in parent: String? = nil, role: String = "button", bounds: String? = nil) -> String {
+    let parent = parent.map { #""parent_ref":"\#($0)","# } ?? ""
+    let bounds = bounds.map { #""bounds":\#($0),"# } ?? ""
+    return #"{"ref":"\#(ref)",\#(parent)\#(bounds)"depth":0,"role":"\#(role)","name":{"status":"present","value":"\#(ref)"},"actions":["press"],"protected":false}"#
 }
 
 /// The front window as accessibility and the screen see it, a second window of
 /// the same app, and another app's window in the same place.
-private let roots = """
-    {"truncated":false,"roots":[
-      {"root_id":"root_other_app","kind":"window","pid":7,"title":"Letter","app_name":"Other",
+private let roots = rootList(windows: #"""
+    {"root_id":"root_ax_window","kind":"window","pid":42,"title":"Letter","app_name":"Pages","bundle_id":"com.apple.Pages",
+     "active":true,"focused":true,
+     "bounds":{"x":0.4,"y":30,"width":800,"height":600},"capabilities":["semantic_observe","semantic_action"]}
+    """#)
+
+private func rootList(windows: String, truncated: Bool = false) -> String {
+    """
+    {"truncated":\(truncated),"roots":[
+      {"root_id":"root_other_app","kind":"window","pid":7,"title":"Letter","app_name":"Other","active":false,"focused":false,
        "bounds":{"x":0,"y":30,"width":800,"height":600},"capabilities":["visual_observe","visual_action"]},
-      {"root_id":"root_second_window","kind":"window","pid":42,"title":"Notes",
+      {"root_id":"root_second_window","kind":"window","pid":42,"title":"Notes","active":false,"focused":false,
        "bounds":{"x":50,"y":60,"width":800,"height":600},"capabilities":["visual_observe","visual_action"]},
-      {"root_id":"root_screen_window","kind":"window","pid":42,"title":"Letter",
+      {"root_id":"root_screen_window","kind":"window","pid":42,"title":"Letter","active":false,"focused":false,
        "bounds":{"x":0,"y":30,"width":800,"height":600},"capabilities":["visual_observe","visual_action"]},
-      {"root_id":"root_ax_app","kind":"application","pid":42,"app_name":"Pages","capabilities":["semantic_observe"]},
-      {"root_id":"root_ax_window","kind":"window","pid":42,"title":"Letter","app_name":"Pages","bundle_id":"com.apple.Pages",
-       "bounds":{"x":0.4,"y":30,"width":800,"height":600},"capabilities":["semantic_observe","semantic_action"]}
+      {"root_id":"root_screen_dialog","kind":"window","pid":42,"active":false,"focused":false,
+       "bounds":\(dialogBounds),"capabilities":["visual_observe","visual_action"]},
+      {"root_id":"root_ax_desktop","kind":"desktop","active":true,"focused":false,"capabilities":["semantic_observe"]},
+      {"root_id":"root_ax_other","kind":"application","pid":7,"app_name":"Other","active":false,"focused":false,
+       "capabilities":["semantic_observe"]},
+      {"root_id":"root_ax_app","kind":"application","pid":42,"app_name":"Pages","active":true,"focused":true,
+       "capabilities":["semantic_observe"]},
+      \(windows)
     ]}
     """
+}
+
+private let dialogBounds = #"{"x":200,"y":80,"width":400,"height":200}"#
+
+/// Two windows of the front app, neither focused. The controller answers like
+/// this while a sheet has the keyboard, since macOS lists it under its window.
+private let unfocusedWindows = rootList(windows: #"""
+    {"root_id":"root_ax_window","kind":"window","pid":42,"title":"Letter","app_name":"Pages","bundle_id":"com.apple.Pages",
+     "active":false,"focused":false,
+     "bounds":{"x":0,"y":30,"width":800,"height":600},"capabilities":["semantic_observe","semantic_action"]},
+    {"root_id":"root_ax_notes","kind":"window","pid":42,"title":"Notes","app_name":"Pages","bundle_id":"com.apple.Pages",
+     "active":false,"focused":false,
+     "bounds":{"x":50,"y":60,"width":800,"height":600},"capabilities":["semantic_observe","semantic_action"]}
+    """#)
+
+private let plainWindow = [node("@e1", role: "window"), node("@e2", in: "@e1")]
+
+private func windowWithDialog(_ role: String) -> [String] {
+    [node("@e1", role: "window"), node("@e2", in: "@e1"), node("@e3", in: "@e1", role: role, bounds: dialogBounds),
+     node("@e4", in: "@e3", role: "group"), node("@e5", in: "@e1"), node("@e6", in: "@e4")]
+}
 
 private let everyAction: [MacAction] = [
     .press(ref: "@e1"), .setText(ref: "@e2", text: "hi"), .click(CGPoint(x: 5, y: 40)),
@@ -227,7 +277,12 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
 
         let request = try #require(stub.sent("/accessibility/snapshot").first)
         #expect(request.method == "POST")
-        #expect((request.json["scope"] as? [String: String]) == ["type": "active_window"])
+        #expect((request.json["scope"] as? [String: String]) == ["type": "root", "root_id": "root_ax_window"])
+        #expect(stub.sent("/accessibility/roots").first?.query["include_transient"] == "true")
+        // The most the controller allows.
+        #expect(request.json["max_nodes"] as? Int == 5000)
+        #expect(request.json["max_depth"] as? Int == 100)
+        #expect(request.json["name_limit"] as? Int == 4096)
         #expect(request.json["retain"] as? Bool == true)
         #expect(request.json["view"] as? String == "actionable")
         #expect(request.headers["Authorization"] == "Bearer test-token")
@@ -248,6 +303,7 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
                 bounds: nil, protected: true, enabled: true, focused: false
             ),
         ])
+        #expect(state.isComplete)
         #expect(stub.actions.isEmpty)
     }
 
@@ -262,6 +318,175 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
             request.path == "/accessibility/roots" ? .ok(#"{"roots":[],"truncated":false}"#) : nil
         }
         await #expect(throws: (any Error).self) { try await stub.client().look() }
+    }
+
+    @Test(arguments: [
+        (#"{"truncated":true,"reason":"node_limit","frontier_refs":["@e1"]}"#, 0),
+        (#"{"truncated":true,"reason":"deadline","frontier_refs":[]}"#, 0),
+        (#"{"truncated":false,"frontier_refs":[]}"#, 3),
+    ])
+    func saysWhenSomethingWasLeftOut(truncation: String, cutOff: Int) async throws {
+        let stub = StubController { request in
+            request.path == "/accessibility/snapshot"
+                ? .ok(snapshot(id: "state_1", cutOff: cutOff, truncation: truncation)) : nil
+        }
+        #expect(try await stub.client().look().isComplete == false)
+    }
+
+    /// The controller first shows at most 200 controls and does not call that
+    /// truncated. The others are read page by page.
+    @Test func readsTheControlsBeyondTheFirstPage() async throws {
+        let stub = pagedController(retained: 4)
+        let state = try await stub.client().look()
+        #expect(state.controls.map(\.ref) == ["@e1", "@e2", "@e3", "@e4"])
+        #expect(state.isComplete)
+
+        let pages = stub.sent("/accessibility/expand")
+        #expect(pages.map { $0.json["cursor"] as? String } == [nil, "more"])
+        for page in pages {
+            #expect(page.json["state_id"] as? String == "state_1")
+            #expect(page.json["ref"] as? String == "@e1")
+            #expect(page.json["depth"] as? Int == 100)
+            #expect(page.json["max_nodes"] as? Int == 200)
+        }
+    }
+
+    @Test func isIncompleteWhenThePagesFallShort() async throws {
+        let state = try await pagedController(retained: 9).client().look()
+        #expect(state.controls.count == 4)
+        #expect(!state.isComplete)
+    }
+
+    private func pagedController(retained: Int) -> StubController {
+        StubController { request in
+            switch request.path {
+            case "/accessibility/snapshot":
+                .ok(snapshot(id: "state_1", outline: [node("@e1"), node("@e4", in: "@e1")], retained: retained))
+            case "/accessibility/expand":
+                request.json["cursor"] == nil
+                    ? .ok(#"{"nodes":[\#(node("@e2", in: "@e1")),\#(node("@e3", in: "@e2"))],"page":{"next_cursor":"more","complete":false}}"#)
+                    : .ok(#"{"nodes":[\#(node("@e4", in: "@e1"))],"page":{"complete":true}}"#)
+            default: nil
+            }
+        }
+    }
+
+    // MARK: Dialogs
+
+    /// A dialog in the app's window list is focused itself, but the
+    /// controller's own "active window" leaves dialogs out.
+    @Test(arguments: ["dialog", "sheet", "popover"])
+    func describesADialogThatIsAWindowOfItsOwn(kind: String) async throws {
+        let list = rootList(windows: """
+            {"root_id":"root_ax_dialog","kind":"\(kind)","pid":42,"title":"Save","app_name":"Pages","bundle_id":"com.apple.Pages",
+             "active":true,"focused":true,"transient":true,
+             "bounds":\(dialogBounds),"capabilities":["semantic_observe","semantic_action"]}
+            """)
+        let stub = StubController { $0.path == "/accessibility/roots" ? .ok(list) : nil }
+        let client = stub.client()
+        let state = try await client.look()
+        #expect((stub.sent("/accessibility/snapshot").first?.json["scope"] as? [String: String])?["root_id"] == "root_ax_dialog")
+        #expect(state.windowTitle == "Save")
+        #expect(await client.perform(.key(["return"]), in: state) == .done)
+        #expect(stub.sent("/screenshot/").first?.query["root_id"] == "root_screen_dialog")
+    }
+
+    @Test(arguments: ["sheet", "popover"])
+    func describesASheetOnAWindow(role: String) async throws {
+        let stub = sheetController { $0 == "root_ax_window" ? windowWithDialog(role) : plainWindow }
+        let client = stub.client()
+        let state = try await client.look()
+        #expect(state.stateID == "state_root_ax_window")
+        #expect(state.controls.map(\.ref) == ["@e3", "@e4", "@e6"])
+        #expect(state.appName == "Pages")
+        #expect(state.windowTitle == "Letter")
+        #expect(state.isComplete)
+
+        #expect(await client.perform(.press(ref: "@e6"), in: state) == .done)
+        #expect(stub.actions.last?.json["state_id"] as? String == "state_root_ax_window")
+        // A sheet is a window of its own on the screen.
+        #expect(await client.perform(.click(CGPoint(x: 300, y: 100)), in: state) == .done)
+        #expect(await client.perform(.key(["return"]), in: state) == .done)
+        #expect(stub.sent("/screenshot/").map { $0.query["root_id"] } == ["root_screen_dialog", "root_screen_dialog"])
+    }
+
+    /// It opened between the list of windows and the look.
+    @Test func describesASheetOnTheFocusedWindow() async throws {
+        let stub = sheetController(list: roots) { _ in windowWithDialog("sheet") }
+        let client = stub.client()
+        let state = try await client.look()
+        #expect(state.controls.map(\.ref) == ["@e3", "@e4", "@e6"])
+        _ = await client.perform(.click(CGPoint(x: 300, y: 100)), in: state)
+        #expect(stub.sent("/screenshot/").first?.query["root_id"] == "root_screen_dialog")
+    }
+
+    /// The window still works while a popover is open on it.
+    @Test func keepsTheFocusedWindowAroundAPopover() async throws {
+        let stub = sheetController(list: roots) { _ in windowWithDialog("popover") }
+        #expect(try await stub.client().look().controls.count == 6)
+    }
+
+    @Test func describesTheSheetOnASheet() async throws {
+        let stub = sheetController {
+            $0 == "root_ax_window" ? windowWithDialog("sheet") + [
+                node("@e7", in: "@e6", role: "sheet", bounds: dialogBounds), node("@e8", in: "@e7"),
+            ] : plainWindow
+        }
+        #expect(try await stub.client().look().controls.map(\.ref) == ["@e7", "@e8"])
+    }
+
+    /// Which of the two has the keyboard is not known, so neither is described.
+    @Test func failsWithSheetsOnTwoWindows() async {
+        let stub = sheetController { _ in windowWithDialog("sheet") }
+        await #expect(throws: (any Error).self) { try await stub.client().look() }
+    }
+
+    /// A second sheet could be hidden in the part that was not read.
+    @Test func isIncompleteWhenAnotherWindowWasReadInPart() async throws {
+        let stub = StubController { request in
+            switch request.path {
+            case "/accessibility/roots": return .ok(unfocusedWindows)
+            case "/accessibility/snapshot":
+                let root = (request.json["scope"] as? [String: String])?["root_id"]
+                return root == "root_ax_window"
+                    ? .ok(snapshot(id: "state_sheet", outline: windowWithDialog("sheet")))
+                    : .ok(snapshot(id: "state_other", outline: plainWindow, cutOff: 1))
+            default: return nil
+            }
+        }
+        let state = try await stub.client().look()
+        #expect(state.stateID == "state_sheet")
+        #expect(!state.isComplete)
+    }
+
+    @Test func failsWhenNothingHasTheKeyboard() async {
+        let stub = sheetController { _ in plainWindow }
+        await #expect(throws: (any Error).self) { try await stub.client().look() }
+    }
+
+    @Test func aSheetWithoutItsOwnScreenWindowIsNotClicked() async throws {
+        let list = unfocusedWindows.replacing("root_screen_dialog\",\"kind\":\"window\",\"pid\":42", with: "root_screen_dialog\",\"kind\":\"window\",\"pid\":43")
+        let stub = sheetController(list: list) { $0 == "root_ax_window" ? windowWithDialog("sheet") : plainWindow }
+        let client = stub.client()
+        #expect(isRefused(await client.perform(.click(CGPoint(x: 300, y: 100)), in: try await client.look())))
+        #expect(stub.actions.isEmpty)
+    }
+
+    private func sheetController(
+        list: String = unfocusedWindows, _ outline: @escaping @Sendable (String) -> [String]
+    ) -> StubController {
+        StubController { request in
+            switch request.path {
+            case "/accessibility/roots": return .ok(list)
+            case "/accessibility/snapshot":
+                // The controller leaves dialogs out of "active_window".
+                guard let root = (request.json["scope"] as? [String: String])?["root_id"] else {
+                    return .error(404, "root_not_found")
+                }
+                return .ok(snapshot(id: "state_\(root)", outline: outline(root)))
+            default: return nil
+            }
+        }
     }
 }
 
@@ -412,6 +637,66 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         #expect(stub.actions.count == 2)
     }
 
+    /// `.refused` promises that nothing was typed.
+    @Test(arguments: ["/actions", "/screenshot/"])
+    func aRefusalAfterTheFirstPieceIsUnknown(path: String) async throws {
+        let count = Mutex(0)
+        let stub = StubController { request in
+            guard request.path == path, count.withLock({ $0 += 1; return $0 }) == 2 else { return nil }
+            return .error(409, "resource_busy", "Busy.")
+        }
+        let client = stub.client()
+        let text = String(repeating: "a", count: 100)
+        #expect(await client.perform(.type(text), in: try await client.look()) == .unknown)
+        #expect(stub.actions.count == (path == "/actions" ? 2 : 1))
+    }
+
+    @Test func aRefusalOfTheFirstPieceIsARefusal() async throws {
+        let stub = StubController { $0.path == "/actions" ? .error(409, "resource_busy", "Busy.") : nil }
+        let client = stub.client()
+        let text = String(repeating: "a", count: 100)
+        #expect(await client.perform(.type(text), in: try await client.look()) == .refused("Busy."))
+        #expect(stub.actions.count == 1)
+    }
+
+    /// The controller presses Return for each "\r" and each "\n".
+    @Test func everyLineEndIsOneNewline() async throws {
+        let stub = StubController()
+        let client = stub.client()
+        let state = try await client.look()
+        #expect(await client.perform(.type("a\r\nb\rc\n\td\r\r\n"), in: state) == .done)
+        #expect(await client.perform(.setText(ref: "@e2", text: "a\r\nb\rc"), in: state) == .done)
+        #expect(stub.actions.map { $0.action["text"] as? String } == ["a\nb\nc\n\td\n\n", "a\nb\nc"])
+    }
+
+    /// The controller would press keys for some of these, unjudged.
+    @Test(arguments: Array(0...0x1F) + Array(0x7F...0x9F) as [UInt32])
+    func controlCharactersAreNeverSent(code: UInt32) async throws {
+        guard ![0x09, 0x0A, 0x0D].contains(code) else { return }
+        let stub = StubController()
+        let client = stub.client()
+        let state = try await client.look()
+        // Late in the text, so that a piece would be sent before it.
+        let text = String(repeating: "a", count: 60) + String(Unicode.Scalar(code)!)
+        #expect(isRefused(await client.perform(.type(text), in: state)))
+        #expect(isRefused(await client.perform(.setText(ref: "@e2", text: text), in: state)))
+        #expect(stub.sent("/screenshot/").isEmpty)
+        #expect(stub.actions.isEmpty)
+    }
+
+    /// Another window in the same place could be among those left out.
+    @Test func aShortenedWindowListAllowsNoPointsOrKeys() async throws {
+        let stub = StubController { request in
+            request.path == "/accessibility/roots"
+                ? .ok(roots.replacing(#""truncated":false"#, with: #""truncated":true"#)) : nil
+        }
+        let client = stub.client()
+        let state = try await client.look()
+        for action in everyAction.dropFirst(2) { #expect(isRefused(await client.perform(action, in: state))) }
+        #expect(stub.actions.isEmpty)
+        #expect(await client.perform(.press(ref: "@e1"), in: state) == .done)
+    }
+
     @Test func nothingIsSentWhenTheScreenshotFails() async throws {
         let stub = StubController { $0.path == "/screenshot/" ? .error(503, "capture_unavailable", "No picture.") : nil }
         let client = stub.client()
@@ -514,8 +799,18 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         await running.arrival()
         await client.cancelAll()
         #expect(stub.sent("/actions/cancel").count >= 2)
+
+        // It may still be happening, so nothing new may start next to it.
+        let during = try await client.look()
+        for action in everyAction { #expect(isRefused(await client.perform(action, in: during))) }
+        #expect(stub.actions.count == 1)
+
         running.open()
         #expect(await outcome == .done)
+        // That look may show the Mac before the action ended.
+        #expect(isRefused(await client.perform(.press(ref: "@e1"), in: during)))
+        #expect(await client.perform(.press(ref: "@e1"), in: try await client.look()) == .done)
+        #expect(stub.actions.count == 2)
     }
 
     @Test func stopsAClickBetweenScreenshotAndAction() async throws {
@@ -546,7 +841,8 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         await shot.arrival()
         await client.cancelAll()
         shot.open()
-        #expect(isRefused(await outcome))
+        // The first piece was typed, so this is not a refusal.
+        #expect(await outcome == .unknown)
         #expect(stub.actions.count == 1)
     }
 
@@ -643,6 +939,26 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
             let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
             #expect(mode == 0o600)
         }
+    }
+
+    @Test func aHangingOpensslIsEnded() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tecc-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let slow = directory.appending(path: "slow")
+        try Data("#!/bin/sh\necho $$ > '\(directory.path)/pid'\nexec /bin/sleep 20\n".utf8).write(to: slow)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
+
+        let clock = ContinuousClock()
+        let took = clock.measure {
+            #expect(throws: LocalCertificate.CreationFailed.self) {
+                try LocalCertificate.create(in: directory, openssl: slow, limit: 1)
+            }
+        }
+        #expect(took < .seconds(10))
+        let pid = try #require(Int32(try String(contentsOf: directory.appending(path: "pid"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(kill(pid, 0) == -1)
     }
 
     @Test func theSessionKeepsNothingAndUsesNoProxy() {

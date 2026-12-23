@@ -16,17 +16,32 @@ final class ControllerProcess {
         init(_ message: String) { errorDescription = message }
     }
 
-    private struct Running {
-        let process: Process
-        let lifeline: Pipe
+    /// One start of the controller, from its first step on.
+    @MainActor
+    private final class Launch {
         let directory: URL
+        let lifeline = Pipe()
+        /// Nil until the certificate is made.
+        var process: Process?
+        var isReady = false
+
+        init(directory: URL) { self.directory = directory }
     }
 
     private static let startLimit = Duration.seconds(20)
     private static let stopLimit = 2.5
 
     private let controller: URL
-    private var running: Running?
+    private var launch: Launch?
+    /// Controllers that are being ended in the background.
+    private let endings = DispatchGroup()
+
+    /// Whether there is a controller process, ready or still starting.
+    var isRunning: Bool { launch?.process?.isRunning == true }
+
+    /// Called when the controller ends by itself after `start()` returned, for
+    /// example because it crashed. `start()` works again from then on.
+    var onUnexpectedEnd: (() -> Void)?
 
     /// `controller` holds NOCA and its Python, as made by controller/setup.sh.
     init(controller: URL = ControllerProcess.installed) {
@@ -46,92 +61,137 @@ final class ControllerProcess {
 
     /// Returns once the controller is ready, or throws and leaves nothing running.
     func start() async throws -> NOCAClient {
-        guard running == nil else { throw Failure("The controller is already running.") }
+        guard launch == nil else { throw Failure("The controller is already running.") }
         guard FileManager.default.fileExists(atPath: controller.appending(path: "venv/.tecc-ready").path) else {
             throw Failure("The controller is not installed. Run controller/setup.sh and build again.")
         }
-
         let directory = FileManager.default.temporaryDirectory.appending(path: "tecc-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
-        let client: NOCAClient
-        let process = Process()
+        let launch = Launch(directory: directory)
+        self.launch = launch
         do {
-            let certificate = try LocalCertificate.create(in: directory)
-            let token = try Self.makeToken()
-            let tokenFile = directory.appending(path: "token")
-            guard FileManager.default.createFile(
-                atPath: tokenFile.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]
-            ) else { throw Failure("The controller's token could not be stored.") }
-            let port = try Self.freePort()
-
-            let lifeline = Pipe()
-            process.executableURL = controller.appending(path: "venv/bin/python3.12")
-            // -P keeps the current directory out of Python's search path.
-            process.arguments = ["-P", "-c", Self.launcher]
-            process.currentDirectoryURL = directory
-            process.environment = environment(directory, certificate, tokenFile: tokenFile, port: port)
-            process.standardInput = lifeline
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            running = Running(process: process, lifeline: lifeline, directory: directory)
-            client = NOCAClient(
-                baseURL: URL(string: "https://127.0.0.1:\(port)")!, token: token, trustedCertificate: certificate.der
-            )
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
-        }
-
-        do {
-            try await waitUntilReady(client, process)
+            // Two controllers must never work the Mac at once.
+            await withCheckedContinuation { done in endings.notify(queue: .global()) { @Sendable in done.resume() } }
+            let certificate = try await Self.makeCertificate(in: directory)
+            guard self.launch === launch else { throw Self.stopped }
+            let (client, process) = try run(launch, certificate)
+            try await waitUntilReady(client, process, launch)
+            return client
         } catch {
             // A stop() during the wait may already have been followed by another start().
-            if running?.process === process { stop() }
+            guard self.launch === launch else {
+                // stop() deletes the directory, but perhaps while the
+                // certificate was still being written to it.
+                if launch.process == nil { try? FileManager.default.removeItem(at: directory) }
+                throw Self.stopped
+            }
+            stop()
             throw error
         }
-        return client
     }
 
-    /// Ends the controller and deletes its files. Waits for at most a few seconds.
+    /// Returns at once. The controller is ended and its files are deleted in
+    /// the background, by force after a few seconds.
     func stop() {
-        guard let running else { return }
-        self.running = nil
-        try? running.lifeline.fileHandleForWriting.close()
-        let end = Date(timeIntervalSinceNow: Self.stopLimit)
-        while running.process.isRunning, Date.now < end { usleep(20_000) }
-        if running.process.isRunning {
-            // The launcher made the child the leader of its own group, which
-            // also holds the processes it started.
-            let child = running.process.processIdentifier
-            kill(-child, SIGKILL)
-            kill(child, SIGKILL)
-        }
-        try? FileManager.default.removeItem(at: running.directory)
+        guard let launch else { return }
+        self.launch = nil
+        end(launch)
     }
 
-    private func waitUntilReady(_ client: NOCAClient, _ process: Process) async throws {
+    /// `stop()` for an app that is about to quit: blocks until the controller
+    /// is gone, normally for a fraction of a second and never for long.
+    func stopBeforeQuitting() {
+        stop()
+        _ = endings.wait(timeout: .now() + Self.stopLimit + 1)
+    }
+
+    private static let stopped = Failure("The controller was stopped.")
+    private static let endedEarly = Failure("The controller ended while starting.")
+
+    private func run(_ launch: Launch, _ certificate: LocalCertificate) throws -> (NOCAClient, Process) {
+        let token = try Self.makeToken()
+        let tokenFile = launch.directory.appending(path: "token")
+        guard FileManager.default.createFile(
+            atPath: tokenFile.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]
+        ) else { throw Failure("The controller's token could not be stored.") }
+        let port = try Self.freePort()
+
+        let process = Process()
+        process.executableURL = controller.appending(path: "venv/bin/python3.12")
+        // -P keeps the current directory out of Python's search path.
+        process.arguments = ["-P", "-c", Self.launcher]
+        process.currentDirectoryURL = launch.directory
+        process.environment = environment(launch.directory, certificate, tokenFile: tokenFile, port: port)
+        process.standardInput = launch.lifeline
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] _ in
+            Task { @MainActor in self?.processEnded(launch) }
+        }
+        try process.run()
+        launch.process = process
+        return (NOCAClient(
+            baseURL: URL(string: "https://127.0.0.1:\(port)")!, token: token, trustedCertificate: certificate.der
+        ), process)
+    }
+
+    /// An end before the controller was ready is left to `start()`.
+    private func processEnded(_ launch: Launch) {
+        guard self.launch === launch, launch.isReady else { return }
+        self.launch = nil
+        end(launch)
+        onUnexpectedEnd?()
+    }
+
+    private func end(_ launch: Launch) {
+        try? launch.lifeline.fileHandleForWriting.close()
+        let process = launch.process, directory = launch.directory, seconds = Self.stopLimit
+        DispatchQueue.global(qos: .userInitiated).async(group: endings) { @Sendable in
+            if let process {
+                let limit = Date(timeIntervalSinceNow: seconds)
+                while process.isRunning, Date.now < limit { usleep(20_000) }
+                // The launcher made the child the leader of its own group,
+                // which also holds the processes it started. After a crash,
+                // some of these may be left.
+                kill(-process.processIdentifier, SIGKILL)
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    private func waitUntilReady(_ client: NOCAClient, _ process: Process, _ launch: Launch) async throws {
         let clock = ContinuousClock()
         let end = clock.now + Self.startLimit
         var problem = "it did not answer"
         while clock.now < end {
+            var isReady = false
             do {
                 let parts = try await client.partsNotReady()
-                guard running?.process === process else { throw Failure("The controller was stopped.") }
-                guard let parts else { return }
-                problem = "not ready: " + parts.joined(separator: ", ")
-            } catch let failure as Failure {
-                throw failure
+                isReady = parts == nil
+                problem = "not ready: " + (parts ?? []).joined(separator: ", ")
             } catch {
                 // Normal while Python is still loading.
             }
-            guard running?.process === process else { throw Failure("The controller was stopped.") }
-            guard process.isRunning else { throw Failure("The controller ended while starting.") }
+            guard self.launch === launch else { throw Self.stopped }
+            // From here on, processEnded() deals with an end.
+            launch.isReady = isReady
+            guard process.isRunning else { throw Self.endedEarly }
+            if isReady { return }
             try await Task.sleep(for: .milliseconds(100))
         }
         throw Failure("The controller did not start in time (\(problem)).")
+    }
+
+    /// Not on the main thread, since it can take a moment.
+    private nonisolated static func makeCertificate(in directory: URL) async throws -> LocalCertificate {
+        try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                done.resume(with: Result { try LocalCertificate.create(in: directory) })
+            }
+        }
     }
 
     // MARK: - What the child gets
@@ -158,7 +218,8 @@ final class ControllerProcess {
         ]
     }
 
-    /// Runs the controller until standard input closes, then deletes its files.
+    /// Runs the controller until standard input closes, then deletes its files
+    /// and ends itself and every process it started.
     private static let launcher = """
         import os, shutil, signal, sys, threading, time
 
@@ -182,7 +243,9 @@ final class ControllerProcess {
             from computer_controller.run_server import main
             main()
         finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
             clean()
+            os.killpg(0, signal.SIGKILL)
         """
 
     /// 32 random bytes from the system, as text.

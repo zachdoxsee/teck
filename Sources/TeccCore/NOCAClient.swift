@@ -22,13 +22,15 @@ public final class NOCAClient: MacControl {
         var generation = 0
         var cancelling = 0
         var actionsInFlight = 0
+        /// `cancelAll()` gave up while an action was unanswered. Until the last
+        /// answer arrives, that action may still be happening.
+        var isWaitingForAnswer = false
         var views: [String: View] = [:]
         var viewOrder: [String] = []
     }
 
     private static let maximumViews = 32
     private static let pieceLength = 40
-    private static let staleView = ActionOutcome.refused("The screen has to be looked at again first.")
     /// How long the controller may take over one action, and how much longer
     /// this side waits for its answer.
     private static let actionDeadline = 10.0, answerMargin = 5.0
@@ -71,35 +73,130 @@ public final class NOCAClient: MacControl {
 
     // MARK: - Looking
 
+    /// One window as the controller described it.
+    private struct Seen {
+        let window: Root
+        let stateID: String
+        let nodes: [Node]
+        var isComplete: Bool
+    }
+
     public func look() async throws -> ScreenState {
         let generation = state.withLock { $0.generation }
-        let snapshot: SnapshotData = try await post("/accessibility/snapshot", [
-            "scope": ["type": "active_window"], "view": "actionable", "retain": true,
-        ], timeout: 15)
-        // The snapshot does not say which app or window it shows; the list does.
         let list: RootList = try await get(
             "/accessibility/roots", ["include_transient": "true", "limit": "500"], timeout: 15
         )
-        let header = snapshot.state.header
-        guard let window = list.roots.first(where: { $0.rootID == header.rootID }) else {
-            throw Failure(code: nil, message: "The front window closed or changed.")
-        }
+        let (seen, dialog) = try await front(in: list)
+        let window = seen.window
 
-        let view = View(generation: generation, windowID: Self.screenWindow(for: window, in: list.roots))
+        // A shortened list could lack another window in the same place.
+        let windowID = list.truncated ? nil : Self.screenWindow(
+            pid: window.pid, bounds: (dialog.map(\.bounds) ?? window.bounds)?.rect,
+            title: dialog.map(\.control.name) ?? window.title, in: list.roots
+        )
+        let view = View(generation: generation, windowID: windowID)
         state.withLock { state in
-            if state.views.updateValue(view, forKey: header.stateID) == nil { state.viewOrder.append(header.stateID) }
+            if state.views.updateValue(view, forKey: seen.stateID) == nil { state.viewOrder.append(seen.stateID) }
             if state.viewOrder.count > Self.maximumViews { state.views[state.viewOrder.removeFirst()] = nil }
         }
+        let nodes = dialog.map { Self.subtree(of: $0, in: seen.nodes) } ?? seen.nodes
         return ScreenState(
-            stateID: header.stateID, bundleID: window.bundleID ?? "", appName: window.appName ?? "",
-            windowTitle: window.title ?? "", controls: snapshot.state.outline.map(\.control)
+            stateID: seen.stateID, bundleID: window.bundleID ?? "", appName: window.appName ?? "",
+            windowTitle: window.title ?? "", controls: nodes.map(\.control), isComplete: seen.isComplete
         )
     }
 
+    /// The window the user is working in, and the dialog on it that takes the
+    /// input, if there is one.
+    ///
+    /// The controller's own "active window" leaves dialogs out. macOS lists a
+    /// sheet, and most popovers, not as a window but among the controls of the
+    /// window it belongs to. While one has the keyboard, no window is focused.
+    private func front(in list: RootList) async throws -> (Seen, dialog: Node?) {
+        let kinds: Set = ["window", "dialog", "sheet", "popover"]
+        let readable = list.roots.filter { $0.capabilities.contains("semantic_observe") }
+        let windows = readable.filter { kinds.contains($0.kind) }
+
+        if let window = windows.first(where: { $0.focused || $0.active }) {
+            let seen = try await see(window)
+            let sheets = Self.innermost("sheet", in: seen.nodes)
+            guard sheets.count <= 1 else { throw Self.unclearFront }
+            return (seen, sheets.first)
+        }
+
+        guard !list.truncated, let app = readable.first(where: { $0.kind == "application" && $0.active })
+        else { throw Self.unclearFront }
+        var all: [Seen] = []
+        for window in windows where window.pid == app.pid { all.append(try await see(window)) }
+        for role in ["sheet", "popover"] {
+            let found = all.flatMap { seen in Self.innermost(role, in: seen.nodes).map { (seen, $0) } }
+            // With two, there is no telling which one has the keyboard.
+            guard found.count <= 1 else { break }
+            if case (var seen, let dialog)? = found.first {
+                // Another one could be in a part that was not read.
+                seen.isComplete = all.allSatisfy(\.isComplete)
+                return (seen, dialog)
+            }
+        }
+        throw Self.unclearFront
+    }
+
+    private static let unclearFront = Failure(code: nil, message: "It is not clear which window is in front.")
+
+    /// Reads all controls of a window, up to the controller's own limits.
+    private func see(_ window: Root) async throws -> Seen {
+        let snapshot: SnapshotData = try await post("/accessibility/snapshot", [
+            "scope": ["type": "root", "root_id": window.rootID], "view": "actionable", "retain": true,
+            "max_nodes": 5000, "max_depth": 100, "name_limit": 4096,
+        ], timeout: 15)
+        let state = snapshot.state
+        var nodes = state.outline
+        // The answer shows at most 200 controls, which does not count as
+        // truncated. The controller hands out the others in pages.
+        if nodes.count < state.counts.retainedNodes {
+            let tops = nodes.filter { $0.parentRef == nil }
+            nodes = []
+            for top in tops {
+                nodes.append(top)
+                var cursor: String?
+                repeat {
+                    var body: [String: Any] = [
+                        "state_id": state.header.stateID, "ref": top.ref, "depth": 100, "max_nodes": 200,
+                    ]
+                    body["cursor"] = cursor
+                    let answer: ExpandData = try await post("/accessibility/expand", body, timeout: 5)
+                    nodes += answer.nodes
+                    cursor = answer.nodes.isEmpty ? nil : answer.page.nextCursor
+                } while cursor != nil
+            }
+        }
+        return Seen(
+            window: window, stateID: state.header.stateID, nodes: nodes,
+            isComplete: !state.truncation.truncated && state.counts.truncatedNodes == 0
+                && nodes.count == state.counts.retainedNodes
+        )
+    }
+
+    /// The controls with this role that hold no other one with it.
+    private static func innermost(_ role: String, in nodes: [Node]) -> [Node] {
+        let found = nodes.filter { $0.role == role }
+        return found.filter { node in !subtree(of: node, in: nodes).dropFirst().contains { $0.role == role } }
+    }
+
+    /// A control and everything in it. Parents come before their children.
+    private static func subtree(of top: Node, in nodes: [Node]) -> [Node] {
+        var refs: Set = [top.ref]
+        return nodes.filter { node in
+            if let parent = node.parentRef, refs.contains(parent) { refs.insert(node.ref) }
+            return refs.contains(node.ref)
+        }
+    }
+
     /// The controller lists each window twice, once for accessibility and once
-    /// for the screen, under unrelated IDs. Finds the second for the first.
-    private static func screenWindow(for window: Root, in roots: [Root]) -> String? {
-        guard let pid = window.pid, let bounds = window.bounds?.rect else { return nil }
+    /// for the screen, under unrelated IDs. Finds the second for the first. On
+    /// the screen, a sheet is a window too.
+    private static func screenWindow(pid: Int?, bounds: CGRect?, title: String?, in roots: [Root]) -> String? {
+        guard let pid, let bounds else { return nil }
         let matches = roots.filter { root in
             guard root.pid == pid, root.kind == "window", root.capabilities.contains("visual_action"),
                   let other = root.bounds?.rect else { return false }
@@ -108,21 +205,22 @@ public final class NOCAClient: MacControl {
                 && abs(other.width - bounds.width) <= 1 && abs(other.height - bounds.height) <= 1
         }
         if matches.count == 1 { return matches[0].rootID }
-        let sameTitle = matches.filter { $0.title == window.title }
+        let sameTitle = matches.filter { $0.title == title }
         return sameTitle.count == 1 ? sameTitle[0].rootID : nil
     }
 
     // MARK: - Acting
 
     public func perform(_ action: MacAction, in screen: ScreenState) async -> ActionOutcome {
-        guard let view = state.withLock({ state in
-            state.views[screen.stateID].flatMap { Self.isUsable($0.generation, in: state) ? $0 : nil }
-        }) else { return Self.staleView }
+        // A state this client did not hand out counts as one from long ago.
+        let view = state.withLock { $0.views[screen.stateID] } ?? View(generation: -1, windowID: nil)
+        if let refusal = state.withLock({ Self.refusal(for: view, in: $0) }) { return refusal }
 
         switch action {
         case .press(let ref):
             return await submit(["action": "press", "target": ["ref": ref]], stateID: screen.stateID, view)
         case .setText(let ref, let text):
+            guard let text = Self.typeable(text) else { return Self.controlCharacter }
             return await submit(["action": "set_text", "target": ["ref": ref], "text": text], stateID: screen.stateID, view)
         case .click(let point):
             guard let target = Self.target(point) else { return .refused("That is not a point on the screen.") }
@@ -149,17 +247,45 @@ public final class NOCAClient: MacControl {
 
     /// Types in short pieces, so that little is left to type after a stop.
     private func type(_ text: String, _ view: View) async -> ActionOutcome {
+        guard let text = Self.typeable(text) else { return Self.controlCharacter }
         guard !text.isEmpty else { return .refused("There is no text to type.") }
         var rest = Substring(text)
         while !rest.isEmpty {
+            let isFirst = rest.startIndex == text.startIndex
             let piece = rest.prefix(Self.pieceLength)
             rest = rest.dropFirst(Self.pieceLength)
             let outcome = await submitWithScreenshot(
                 ["action": "type_text", "target": ["focused": true], "text": String(piece)], view
             )
+            if case .refused = outcome, !isFirst { return .unknown }
             guard outcome == .done else { return outcome }
         }
         return .done
+    }
+
+    private static let controlCharacter = ActionOutcome.refused("The text holds a control character.")
+
+    /// The text with one newline per line end, or nil if it holds any other
+    /// control character than newline and tab.
+    ///
+    /// The controller types control characters by pressing keys: Return for
+    /// each half of a Windows line end, but also Backspace and Escape, which
+    /// `RiskPolicy` would never see.
+    private static func typeable(_ text: String) -> String? {
+        // By code point: Swift takes "\r\n" for one character.
+        var result = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
+        for scalar in text.unicodeScalars {
+            if scalar == "\r" {
+                result.append("\n")
+            } else if scalar == "\n" || scalar == "\t" || scalar.properties.generalCategory != .control {
+                if !(scalar == "\n" && previous == "\r") { result.append(scalar) }
+            } else {
+                return nil
+            }
+            previous = scalar
+        }
+        return String(result)
     }
 
     private static func target(_ point: CGPoint) -> [String: Any]? {
@@ -190,7 +316,7 @@ public final class NOCAClient: MacControl {
         guard let windowID = view.windowID else {
             return .refused("The front window cannot be told apart from another one.")
         }
-        guard state.withLock({ Self.isUsable(view.generation, in: $0) }) else { return Self.staleView }
+        if let refusal = state.withLock({ Self.refusal(for: view, in: $0) }) { return refusal }
         let shot: ScreenshotData
         do {
             shot = try await get("/screenshot/", ["root_id": windowID, "media_type": "image/jpeg"], timeout: 15)
@@ -212,16 +338,16 @@ public final class NOCAClient: MacControl {
 
         // One step: after a cancelAll() has begun, nothing more gets past here,
         // and whatever got past before is counted.
-        let mayStart = state.withLock { state in
-            guard Self.isUsable(view.generation, in: state) else { return false }
-            state.actionsInFlight += 1
-            return true
+        let refusal = state.withLock { state in
+            let refusal = Self.refusal(for: view, in: state)
+            if refusal == nil { state.actionsInFlight += 1 }
+            return refusal
         }
-        guard mayStart else { return Self.staleView }
+        if let refusal { return refusal }
         // Its own task: if the caller's is cancelled, the controller still
         // carries on, so this has to keep waiting and counting.
         return await Task {
-            defer { state.withLock { $0.actionsInFlight -= 1 } }
+            defer { state.withLock { Self.countAnswer(in: &$0) } }
             do {
                 let result: ActionData = try await send(request)
                 return Self.outcome(of: result)
@@ -233,8 +359,21 @@ public final class NOCAClient: MacControl {
         }.value
     }
 
-    private static func isUsable(_ generation: Int, in state: borrowing State) -> Bool {
-        state.cancelling == 0 && state.generation == generation
+    /// Why nothing may be sent for this view now, or nil if it may.
+    private static func refusal(for view: View, in state: State) -> ActionOutcome? {
+        if state.isWaitingForAnswer { return .refused("An earlier action has not ended yet.") }
+        guard state.cancelling == 0, state.generation == view.generation else {
+            return .refused("The screen has to be looked at again first.")
+        }
+        return nil
+    }
+
+    private static func countAnswer(in state: inout State) {
+        state.actionsInFlight -= 1
+        guard state.isWaitingForAnswer, state.actionsInFlight == 0 else { return }
+        state.isWaitingForAnswer = false
+        // Looks taken in the meantime may show the Mac before the action ended.
+        state.generation += 1
     }
 
     private static func outcome(of data: ActionData) -> ActionOutcome {
@@ -283,6 +422,7 @@ public final class NOCAClient: MacControl {
         state.withLock { state in
             state.cancelling -= 1
             state.generation += 1
+            state.isWaitingForAnswer = state.actionsInFlight > 0
         }
     }
 
@@ -390,13 +530,26 @@ private struct Payload<Answer: Decodable>: Decodable { let data: Answer }
 
 private struct Header: Decodable {
     let stateID: String
-    let rootID: String?
-    enum CodingKeys: String, CodingKey { case stateID = "state_id", rootID = "root_id" }
+    enum CodingKeys: String, CodingKey { case stateID = "state_id" }
 }
 
 private struct SnapshotData: Decodable {
-    struct State: Decodable { let header: Header; let outline: [Node] }
+    struct Counts: Decodable {
+        let retainedNodes, truncatedNodes: Int
+        enum CodingKeys: String, CodingKey { case retainedNodes = "retained_nodes", truncatedNodes = "truncated_nodes" }
+    }
+    struct Truncation: Decodable { let truncated: Bool }
+    struct State: Decodable { let header: Header; let outline: [Node]; let counts: Counts; let truncation: Truncation }
     let state: State
+}
+
+private struct ExpandData: Decodable {
+    struct Page: Decodable {
+        let nextCursor: String?
+        enum CodingKeys: String, CodingKey { case nextCursor = "next_cursor" }
+    }
+    let nodes: [Node]
+    let page: Page
 }
 
 private struct ScreenshotData: Decodable {
@@ -411,12 +564,17 @@ private struct Bounds: Decodable {
 
 private struct Node: Decodable {
     struct Name: Decodable { let status: String; let value: String? }
-    let ref, role: String
+    let ref: String
+    let parentRef: String?
+    let role: String
     let name: Name
     let actions: Set<String>
     let bounds: Bounds?
     let protected: Bool
     let enabled, focused: Bool?
+    enum CodingKeys: String, CodingKey {
+        case ref, parentRef = "parent_ref", role, name, actions, bounds, protected, enabled, focused
+    }
 
     var control: Control {
         Control(
@@ -426,16 +584,17 @@ private struct Node: Decodable {
     }
 }
 
-private struct RootList: Decodable { let roots: [Root] }
+private struct RootList: Decodable { let roots: [Root]; let truncated: Bool }
 
 private struct Root: Decodable {
     let rootID, kind: String
     let pid: Int?
     let title, appName, bundleID: String?
     let bounds: Bounds?
+    let active, focused: Bool
     let capabilities: [String]
     enum CodingKeys: String, CodingKey {
-        case rootID = "root_id", kind, pid, title, appName = "app_name", bundleID = "bundle_id", bounds, capabilities
+        case rootID = "root_id", kind, pid, title, appName = "app_name", bundleID = "bundle_id", bounds, active, focused, capabilities
     }
 }
 

@@ -15,6 +15,11 @@ public struct LocalCertificate: Sendable {
 
     /// `directory` must be readable by this user only.
     public static func create(in directory: URL) throws -> LocalCertificate {
+        try create(in: directory, openssl: URL(filePath: "/usr/bin/openssl"), limit: 10)
+    }
+
+    /// `limit` is in seconds. A slower openssl is ended.
+    static func create(in directory: URL, openssl program: URL, limit: Double) throws -> LocalCertificate {
         let certificateFile = directory.appending(path: "certificate.pem")
         let keyFile = directory.appending(path: "key.pem")
         let settings = directory.appending(path: "openssl.cnf")
@@ -37,7 +42,7 @@ public struct LocalCertificate: Sendable {
             """.utf8).write(to: settings)
 
         let openssl = Process()
-        openssl.executableURL = URL(filePath: "/usr/bin/openssl")
+        openssl.executableURL = program
         openssl.arguments = [
             "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "30",
             "-config", settings.path, "-keyout", keyFile.path, "-out", certificateFile.path,
@@ -46,8 +51,14 @@ public struct LocalCertificate: Sendable {
         openssl.standardInput = FileHandle.nullDevice
         openssl.standardOutput = FileHandle.nullDevice
         openssl.standardError = FileHandle.nullDevice
+        let ended = DispatchSemaphore(value: 0)
+        openssl.terminationHandler = { _ in ended.signal() }
         try openssl.run()
-        openssl.waitUntilExit()
+        guard ended.wait(timeout: .now() + limit) == .success else {
+            kill(openssl.processIdentifier, SIGKILL)
+            ended.wait()
+            throw CreationFailed()
+        }
 
         let base64 = try String(contentsOf: certificateFile, encoding: .utf8)
             .split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()

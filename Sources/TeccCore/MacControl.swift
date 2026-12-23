@@ -27,13 +27,20 @@ public struct Control: Sendable, Equatable {
 public struct ScreenState: Sendable {
     public let stateID, bundleID, appName, windowTitle: String
     public let controls: [Control]
+    /// False when `controls` may lack some of the window's controls, or part
+    /// of their text. Then a control's absence proves nothing.
+    public let isComplete: Bool
 
-    public init(stateID: String, bundleID: String, appName: String, windowTitle: String, controls: [Control]) {
+    public init(
+        stateID: String, bundleID: String, appName: String, windowTitle: String, controls: [Control],
+        isComplete: Bool = true
+    ) {
         self.stateID = stateID
         self.bundleID = bundleID
         self.appName = appName
         self.windowTitle = windowTitle
         self.controls = controls
+        self.isComplete = isComplete
     }
 }
 
@@ -49,17 +56,26 @@ public enum ActionOutcome: Sendable, Equatable { case done, refused(String), unk
 
 /// Looks at the front window and acts on it.
 public protocol MacControl: Sendable {
+    /// Describes what the user would act on now: the front window, or the
+    /// dialog, sheet or popover that has the keyboard.
     func look() async throws -> ScreenState
 
-    /// Carries out one action, at most once. `.unknown` means that it may have
-    /// happened, so it must not be repeated.
+    /// Carries out one action, at most once.
     ///
-    /// Returns `.refused` without sending anything when `state` comes from a
-    /// `look()` that began before the latest `cancelAll()` returned.
+    /// `.refused` always means that nothing at all was sent to the Mac.
+    /// `.unknown` means that it may have happened, or happened in part, so it
+    /// must not be repeated. Text goes in pieces: once one has been sent,
+    /// anything that ends the typing early gives `.unknown`, also a
+    /// `cancelAll()`.
+    ///
+    /// Otherwise returns `.refused` when `state` comes from a `look()` that
+    /// began before the latest `cancelAll()` returned, and while an action
+    /// that this `cancelAll()` could not end is still unanswered.
     func perform(_ action: MacAction, in state: ScreenState) async -> ActionOutcome
 
     /// Stops whatever is running and makes every earlier `ScreenState`
     /// unusable, also for the steps an action has not sent yet. Nothing is sent
-    /// until this returns. To act again, call `look()` afterwards.
+    /// until this returns, nor while an action it could not end is unanswered.
+    /// To act again, call `look()` afterwards.
     func cancelAll() async
 }
