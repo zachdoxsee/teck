@@ -240,7 +240,7 @@ public actor ActionGate {
 - [ ] **Step 1: Failing tests** with fakes:
   - Order is: check stop, fresh `look()`, match target, judge, approve if asked, `willAct`, check stop again, perform.
   - The target is matched in the fresh state by role, name and nearest bounds. If the name changed, the result is `.refused("The screen changed")` and nothing is performed.
-  - A coordinate click is matched to the smallest control containing the point, and that control is judged. Clicking "Send" by coordinates asks. Typing is judged against the focused control.
+  - For a coordinate click, the gate passes the smallest control containing the point as `target`, and `RiskPolicy` judges every control under the point. Clicking an icon inside a "Send" button asks. Typing is judged against the focused control.
   - After Allow, it looks again. A changed target or front app is refused.
   - Cancel gives `.refused("You said no")`. A stop while the prompt is open performs nothing.
   - An excluded app in front gives `nil` from `look()` and `.refused` from `perform`.
