@@ -28,7 +28,10 @@ public struct RiskPolicy: Sendable {
             touched += state.controls.filter(\.focused)
             keys = Self.normalise(names)
         case .click(let point):
-            if target == nil { touched = Self.smallestControls(at: point, in: state) }
+            // A click lands on everything stacked under the point, such as an icon and the
+            // button around it, so all of them count.
+            touched += state.controls.filter { $0.enabled && $0.bounds?.contains(point) == true }
+            touched.removeAll(where: Self.isContainer)
         case .scroll:
             break
         }
@@ -123,14 +126,14 @@ public struct RiskPolicy: Sendable {
 
     private static let textRoles: Set<String> = ["textbox", "textarea", "combobox"]
 
-    /// The enabled controls under a point that share the smallest area.
-    private static func smallestControls(at point: CGPoint, in state: ScreenState) -> [Control] {
-        let under = state.controls.compactMap { control -> (control: Control, area: CGFloat)? in
-            guard control.enabled, let bounds = control.bounds, bounds.contains(point) else { return nil }
-            return (control, bounds.width * bounds.height)
-        }
-        let smallest = under.map(\.area).min()
-        return under.filter { $0.area == smallest }.map(\.control)
+    private static let containerRoles: Set<String> = [
+        "application", "window", "dialog", "sheet", "popover", "group", "split_group", "scroll_area",
+        "web_area", "list", "table", "tree", "column", "toolbar", "menu", "menu_bar", "tab_list",
+    ]
+
+    /// Holds other controls and does nothing itself when clicked, so its name says nothing about a click.
+    private static func isContainer(_ control: Control) -> Bool {
+        containerRoles.contains(control.role) && !control.actions.contains("press")
     }
 
     // MARK: - Apps and windows

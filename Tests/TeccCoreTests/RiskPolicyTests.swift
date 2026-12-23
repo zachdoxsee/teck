@@ -43,9 +43,10 @@ private let unnamedRisky = [mail, messages] + chats + shops
 
 private func control(
     _ name: String, ref: String = "1", role: String = "button",
-    protected: Bool = false, focused: Bool = false, enabled: Bool = true, bounds: CGRect? = nil
+    protected: Bool = false, focused: Bool = false, enabled: Bool = true, bounds: CGRect? = nil,
+    actions: Set<String> = []
 ) -> Control {
-    Control(ref: ref, role: role, name: name, actions: [], bounds: bounds,
+    Control(ref: ref, role: role, name: name, actions: actions, bounds: bounds,
             protected: protected, enabled: enabled, focused: focused)
 }
 
@@ -399,12 +400,59 @@ private let close = CGRect(x: 5, y: 5, width: 20, height: 10)
         == .ask(reason: "This presses “Send” in Safari."))
 }
 
-@Test func onlyTheSmallestEnabledControlUnderThePointCounts() {
+@Test func containersDisabledAndDistantControlsDoNotCount() {
     let group = control("Delete", ref: "1", role: "group", bounds: around)
     let bold = control("Bold", ref: "2", bounds: close)
     let disabled = control("Send", ref: "3", enabled: false, bounds: close)
     let elsewhere = control("Pay", ref: "4", bounds: CGRect(x: 50, y: 50, width: 5, height: 5))
     #expect(judge(.click(point), controls: [group, bold, disabled, elsewhere]) == .allow)
+}
+
+// MARK: - Nested controls under a click
+
+@Test(arguments: [("image", ""), ("text", "Send")], [false, true])
+func clickingInsideASendButtonAsks(inner: (role: String, name: String), withTarget: Bool) {
+    let send = control("Send", ref: "1", bounds: around)
+    let child = control(inner.name, ref: "2", role: inner.role, bounds: close)
+    let target = withTarget ? child : nil
+    #expect(isAsk(judge(.click(point), in: safari, target: target, controls: [send, child])))
+}
+
+@Test func theButtonUnderThePointCountsEvenWithAHarmlessTarget() {
+    let send = control("Send", ref: "1", bounds: around)
+    let child = control("Arrow", ref: "2", role: "image", bounds: close)
+    #expect(isAsk(judge(.click(point), in: safari, target: child, controls: [send, child])))
+}
+
+@Test(arguments: ["window", "dialog", "sheet", "group", "scroll_area", "list", "table", "toolbar", "web_area"])
+func aRiskyContainerDoesNotMakeEveryClickInsideItAsk(role: String) {
+    let container = control("Delete item", ref: "1", role: role, bounds: around)
+    let bold = control("Bold", ref: "2", bounds: close)
+    #expect(judge(.click(point), controls: [container, bold]) == .allow)
+    #expect(judge(.click(point), target: container, controls: [container, bold]) == .allow)
+}
+
+@Test(arguments: ["link", "menu_item", "checkbox", "radio_button", "row", "tab", "text", "image", "cell"])
+func aRiskyNameCountsForClickableTextAndImageRoles(role: String) {
+    #expect(isAsk(judge(.click(point), controls: [control("Delete", role: role, bounds: around)])))
+}
+
+@Test func aContainerThatCanBePressedCountsAsAButton() {
+    let card = control("Delete", role: "group", bounds: around, actions: ["press"])
+    #expect(isAsk(judge(.click(point), controls: [card])))
+}
+
+@Test func anUnnamedImageInsideANamedButtonIsNotUnnamed() {
+    let bold = control("Bold", ref: "1", bounds: around)
+    let image = control("", ref: "2", role: "image", bounds: close)
+    #expect(judge(.click(point), in: mail, target: image, controls: [bold, image]) == .allow)
+    #expect(judge(.click(point), in: mail, controls: [bold, image]) == .allow)
+}
+
+@Test func clickingEmptySpaceInANamedWindowInMailAsks() {
+    let window = control("Inbox", role: "window", bounds: around)
+    #expect(isAsk(judge(.click(point), in: mail, controls: [window])))
+    #expect(isAsk(judge(.click(point), in: mail, target: window, controls: [window])))
 }
 
 // MARK: - Right-hand modifiers
