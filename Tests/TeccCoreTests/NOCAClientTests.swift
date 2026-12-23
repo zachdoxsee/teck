@@ -585,6 +585,19 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         #expect(try await stub.client().look().isComplete == false)
     }
 
+    @Test func isIncompleteWhenASearchTimesOutOnThisSide() async throws {
+        let stub = windowsController(3, others: { _ in .fail(.timedOut) }) { _ in windowWithDialog("sheet") }
+        let state = try await stub.client().look()
+        #expect(state.controls.map(\.ref) == ["@e3", "@e4", "@e6"])
+        #expect(!state.isComplete)
+    }
+
+    @Test(arguments: [URLError.Code.cancelled, .networkConnectionLost])
+    func otherConnectionErrorsStillEndTheLook(code: URLError.Code) async {
+        let stub = windowsController(3, others: { _ in .fail(code) }) { _ in windowWithDialog("sheet") }
+        await #expect(throws: URLError.self) { try await stub.client().look() }
+    }
+
     // MARK: Time
 
     /// `slow` is the first kind of read that gets no answer.

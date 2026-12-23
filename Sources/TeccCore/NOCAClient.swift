@@ -211,6 +211,8 @@ public final class NOCAClient: MacControl {
             return answer.export
         } catch is Failure {
             return nil
+        } catch let error as URLError where error.code == .timedOut {
+            return nil
         }
     }
 
