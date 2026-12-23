@@ -58,6 +58,7 @@ public struct RiskPolicy: Sendable {
         var reasons: [String] = []
         if let reason = askReason(action, touched: touched, nearby: nearby, keys: keys, typed: typed, state: state) {
             reasons.append(reason)
+            if let name = Self.controlReturn(in: keys) { reasons.append("\(name) acts as Return.") }
         } else if modelSaysRisky {
             let name = touched.first { !Self.isBlank($0.name) }.map { " on \(Self.shown($0))" } ?? ""
             reasons.append("The assistant says this step\(name) in \(state.appName) may be risky.")
@@ -110,10 +111,7 @@ public struct RiskPolicy: Sendable {
             var pressed = keys
             // By code point: Swift takes a space and a mark after it for one character.
             let typed = typed.unicodeScalars
-            if typed.contains(where: Self.isLineBreak)
-                || (Self.terminals.contains(bundle) && keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j"])) {
-                pressed.insert("return")
-            }
+            if typed.contains(where: Self.isLineBreak) || Self.controlReturn(in: keys) != nil { pressed.insert("return") }
             if typed.contains(" ") { pressed.insert("space") }
 
             if let chord = Self.chords.first(where: {
@@ -367,7 +365,7 @@ public struct RiskPolicy: Sendable {
         "enter": "return",
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd",
         "control": "ctrl", "del": "delete", "backspace": "delete",
-        "kp_enter": "return", "numpad_enter": "return",
+        "kp_enter": "return", "numpad_enter": "return", "keypad_enter": "return",
         "cmd_l": "cmd", "cmd_r": "cmd", "command_l": "cmd", "command_r": "cmd",
         "rightcontrol": "ctrl", "rightshift": "shift", "alt": "option", "rightoption": "option", "fn": "function",
     ]
@@ -381,6 +379,14 @@ public struct RiskPolicy: Sendable {
         "return", "tab", "escape", "esc", "delete", "forward_delete",
         "left", "right", "up", "down", "home", "end", "shift", "option", "function",
     ]
+
+    /// The name of a Control combination for which macOS gives apps the same
+    /// character as for Return, or a new line. Terminals run the command then,
+    /// and other apps may do what Return does.
+    private static func controlReturn(in keys: Set<String>) -> String? {
+        guard keys.contains("ctrl") else { return nil }
+        return keys.contains("m") ? "Control-M" : keys.contains("j") ? "Control-J" : nil
+    }
 
     /// Splits combinations such as "cmd+return", then trims, lower-cases and resolves aliases.
     /// The controller trims and lower-cases too, so "Return " presses Return.

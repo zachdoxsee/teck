@@ -609,6 +609,16 @@ private let every: [MacAction] = [
         #expect(rig.questions.first?.hasSuffix("\ncmd + shift + return") == true)
     }
 
+    @Test(arguments: [(["cmd", "keypad_enter"], "\ncmd + return"), (["ctrl", "m"], " Control-M acts as Return.\nThe keys, up to the end of this message:\nctrl + m")])
+    func theApprovalShowsWhatActsAsReturn(keys: [String], end: String) async {
+        let state = ScreenState(
+            stateID: "s", bundleID: "com.apple.Terminal", appName: "Terminal", windowTitle: "zsh", controls: [], isComplete: true
+        )
+        let rig = Rig(state)
+        _ = await rig.gate().perform(.key(keys), seen: state, modelSaysRisky: false)
+        #expect(rig.questions.first?.hasSuffix(end) == true)
+    }
+
     @Test(arguments: ["", " \u{200B}"])
     func aWindowWithoutATitleIsNotMentioned(title: String) async {
         let state = screen([control("Send")], title: title), rig = Rig(state)

@@ -306,6 +306,8 @@ private let judgedKeys: [([String], [String])] = [
     (["s", "Command", "shift"], ["cmd", "shift", "s"]),
     (["cmd", "command", "a"], ["cmd", "a"]),
     (["RightControl", "c"], ["ctrl", "c"]),
+    (["cmd", "keypad_enter"], ["cmd", "return"]),
+    (["ctrl", "m"], ["ctrl", "m"]),
     (["cmd", "Delete"], ["cmd", "backspace"]),
     (["cmd", "backspace"], ["cmd", "backspace"]),
     (["cmd", "forward_delete"], ["cmd", "delete"]),

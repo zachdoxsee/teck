@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import TeccCore
 
@@ -142,9 +143,34 @@ func commandReturnAsksInEveryApp(keys: [String]) {
     #expect(judge(.key(["cmd", "d"]), in: mail) == .allow)
 }
 
-@Test(arguments: terminals, [["ctrl", "m"], ["control", "j"]])
+@Test(arguments: terminals, [
+    ["ctrl", "m"], ["control", "j"], ["ctrl", "shift", "M"], ["ctrl+option+j"], ["rightcontrol", "fn", "m"], ["cmd", "ctrl", "j"],
+])
 func controlKeysThatActAsReturnAskInTerminals(place: Place, keys: [String]) {
-    #expect(isAsk(judge(.key(keys), in: place)))
+    let name = keys.joined().lowercased().hasSuffix("m") ? "Control-M" : "Control-J"
+    guard case .ask(let reason) = judge(.key(keys), in: place) else { Issue.record("Not asked"); return }
+    #expect(reason.hasSuffix(" \(name) acts as Return."))
+}
+
+/// Every way to press Return, and one place for each rule about it.
+@Test(arguments: [["return"], ["keypad_enter"], ["Keypad_Enter "], ["ctrl", "m"], ["ctrl", "j"], ["ctrl", "shift", "m"]])
+func everyReturnKeyIsJudgedAlike(keys: [String]) {
+    for place in terminals + [mail, messages, checkoutPage, settings] { #expect(isAsk(judge(.key(keys), in: place))) }
+    let delete = control("Delete"), blank = control("", ref: "2", focused: true, bounds: close)
+    #expect(isAsk(judge(.key(keys), controls: [delete])))  // A dialog's default button.
+    #expect(isAsk(judge(.key(keys), controls: [control("Delete", focused: true)])))
+    #expect(isAsk(judge(.key(keys), controls: [blank], complete: false)))
+    #expect(isAsk(judge(.key(keys), complete: false)))
+    #expect(isAsk(judge(.key(["cmd"] + keys))))
+    #expect(isAsk(judge(.key(["tab"] + keys))))
+    #expect(judge(.key(keys)) == .allow)
+    #expect(judge(.key(keys), controls: [control("Body", role: "textarea", focused: true), delete]) == .allow)
+}
+
+@Test func mAndJWithoutControlAreNotReturn() {
+    for keys in [["m"], ["cmd", "m"], ["option", "j"]] {
+        #expect(judge(.key(keys), in: mail) == .allow)
+    }
 }
 
 // MARK: - Return and Space on a focused button
@@ -877,4 +903,78 @@ func visibleBreaksStillSeparateWords(name: String) {
         == .ask(reason: "Command-Return in Mail can send or submit something."))
     #expect(judge(.type("a"), in: safari, controls: [control("Password", protected: true, focused: true)])
         == .refuse(reason: "“Password” in Safari is a password field. Tecc never types into password fields."))
+}
+
+// MARK: - The controller's keys
+
+/// How the policy treats a key that is pressed on its own.
+private enum KeyClass: String {
+    case entersText, actsAsReturn, actsAsSpace, actsAsTab, deletes, modifier
+    /// Allowed in a password field: the arrows, Home, End and Escape.
+    case harmless
+    /// Refused in a password field, but no question when the field is unknown.
+    case guarded
+}
+
+/// All names in the controller's `_MacQuartzBackend._KEY_CODES`.
+private let controllerKeyCodes: [KeyClass: String] = [
+    // Caps Lock, Clear and the sound keys enter no text, but count as if they did.
+    .entersText: """
+        a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 = - ] [ ' ; \\ , / . `
+        keypad_0 keypad_1 keypad_2 keypad_3 keypad_4 keypad_5 keypad_6 keypad_7 keypad_8 keypad_9
+        keypad_decimal keypad_multiply keypad_plus keypad_divide keypad_minus keypad_equal keypad_clear
+        capslock volumeup volumedown mute
+        """,
+    .actsAsReturn: "enter keypad_enter",
+    .actsAsSpace: "space",
+    .actsAsTab: "tab",
+    .deletes: "backspace delete",
+    .modifier: "command shift option control function rightshift rightoption rightcontrol",
+    .harmless: "left right up down home end escape",
+    .guarded: "pageup pagedown help f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20",
+]
+/// All names in its `_ALIASES`.
+private let controllerAliases: [KeyClass: String] = [
+    .actsAsReturn: "return", .deletes: "del", .harmless: "esc", .modifier: "alt cmd ctrl fn meta super",
+]
+
+private func names(in table: [KeyClass: String]) -> [(name: String, keyClass: KeyClass)] {
+    table.flatMap { keyClass, names in names.split(whereSeparator: \.isWhitespace).map { (String($0), keyClass) } }
+}
+
+private func keyClass(of name: String) -> KeyClass {
+    let key = MacAction.key([name])
+    if RiskPolicy.normalise([name]).allSatisfy(RiskPolicy.heldKeys.contains) { return .modifier }
+    if isAsk(judge(key, in: mail)) { return .actsAsReturn }
+    if isAsk(judge(key, controls: [control("Delete", focused: true)])) { return .actsAsSpace }
+    if isAsk(judge(.key([name, "space"]))) { return .actsAsTab }
+    if isAsk(judge(.key(["cmd", name]), in: finder)) { return .deletes }
+    if !isRefuse(judge(key, controls: [control("Password", protected: true, focused: true)])) { return .harmless }
+    return isAsk(judge(key, complete: false)) ? .entersText : .guarded
+}
+
+@Test func everyKeyOfTheControllerHasItsClass() {
+    for (name, expected) in names(in: controllerKeyCodes) + names(in: controllerAliases) {
+        #expect(keyClass(of: name) == expected, "\(name)")
+    }
+}
+
+private let inputController = URL(filePath: #filePath).deletingLastPathComponent()
+    .appending(path: "../../controller/noca/controllers/computer_controller/services/input_controller.py").standardized
+
+/// A new version of the controller may bring keys that the policy does not know.
+@Test(.enabled(if: FileManager.default.fileExists(atPath: inputController.path), "The controller is not set up here."))
+func theTablesHoldEveryKeyOfTheController() throws {
+    let source = try String(contentsOf: inputController, encoding: .utf8)
+    let backend = try #require(source.range(of: "\nclass _MacQuartzBackend"))
+    func keys(of table: String) throws -> [String] {
+        let start = try #require(source.range(of: "\n    \(table) = {\n", range: backend.upperBound..<source.endIndex))
+        let end = try #require(source.range(of: "\n    }", range: start.upperBound..<source.endIndex))
+        return try source[start.upperBound..<end.lowerBound].split(separator: "\n").map { line in
+            let key = try #require(line.firstMatch(of: #/^ {8}"(.+?)": /#), "\(line)").1
+            return key == #"\\"# ? #"\"# : String(key)
+        }
+    }
+    #expect(try keys(of: "_KEY_CODES").sorted() == names(in: controllerKeyCodes).map(\.name).sorted())
+    #expect(try keys(of: "_ALIASES").sorted() == names(in: controllerAliases).map(\.name).sorted())
 }
