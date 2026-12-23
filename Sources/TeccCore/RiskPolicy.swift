@@ -1,3 +1,5 @@
+import CoreGraphics
+
 public enum Verdict: Equatable, Sendable { case allow, ask(reason: String), refuse(reason: String) }
 
 /// Decides, before each action, whether it may run, needs Allow, or must never run.
@@ -25,7 +27,9 @@ public struct RiskPolicy: Sendable {
         case .key(let names):
             touched += state.controls.filter(\.focused)
             keys = Self.normalise(names)
-        case .click, .scroll:
+        case .click(let point):
+            if target == nil { touched = Self.smallestControls(at: point, in: state) }
+        case .scroll:
             break
         }
 
@@ -59,6 +63,11 @@ public struct RiskPolicy: Sendable {
             if touched.allSatisfy({ Self.isBlank($0.name) }), Self.unnamedClicksCanSend(state) {
                 return "This clicks something without a name in \(app), which could send or buy something."
             }
+            // Any button on a payment page may buy, whatever it is called.
+            if Self.isShopping(state), touched.isEmpty || touched.contains(where: { $0.role == "button" }) {
+                let name = touched.first { !Self.isBlank($0.name) }.map { "“\($0.name)”" } ?? "something"
+                return "This presses \(name) on a payment page in \(app), which could buy something."
+            }
         case .setText(_, let text):
             if bundle == Self.systemSettings { return "This changes something in \(app)." }
             if text.contains(where: \.isNewline), Self.returnCanAct(state) {
@@ -77,6 +86,16 @@ public struct RiskPolicy: Sendable {
                 pressed.isSuperset(of: $0.keys) && $0.apps?.contains(bundle) != false
             }) {
                 return "\(chord.name) in \(app) \(chord.effect)"
+            }
+            // Tab can move to another button before Space or Return presses it, so the
+            // control selected now says nothing about what gets pressed.
+            if typed.drop(while: { $0 != "\t" }).contains(where: { $0 == " " || $0.isNewline })
+                || (pressed.contains("tab") && !pressed.isDisjoint(with: ["return", "space"])) {
+                return "This presses Tab and then Space or Return in \(app), which can press a different button."
+            }
+            // In a text field, Space only types a space.
+            if !touched.isEmpty, touched.allSatisfy({ Self.textRoles.contains($0.role) }) {
+                pressed.remove("space")
             }
             if pressed.isDisjoint(with: ["return", "space"]) { break }
             if let risky {
@@ -98,6 +117,20 @@ public struct RiskPolicy: Sendable {
             break
         }
         return nil
+    }
+
+    // MARK: - Controls
+
+    private static let textRoles: Set<String> = ["textbox", "textarea", "combobox"]
+
+    /// The enabled controls under a point that share the smallest area.
+    private static func smallestControls(at point: CGPoint, in state: ScreenState) -> [Control] {
+        let under = state.controls.compactMap { control -> (control: Control, area: CGFloat)? in
+            guard control.enabled, let bounds = control.bounds, bounds.contains(point) else { return nil }
+            return (control, bounds.width * bounds.height)
+        }
+        let smallest = under.map(\.area).min()
+        return under.filter { $0.area == smallest }.map(\.control)
     }
 
     // MARK: - Apps and windows
@@ -136,17 +169,27 @@ public struct RiskPolicy: Sendable {
         "send", "post", "publish", "buy", "buy now", "purchase", "place order", "order now", "complete order",
         "checkout", "check out", "pay", "transfer", "submit", "confirm", "delete", "remove", "erase",
         "empty trash", "move to trash", "replace", "overwrite",
+        "place your order", "subscribe", "book now", "donate",
     ].map { words($0) }
 
     private static func words(_ text: String) -> [Substring] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }
     }
 
+    /// Drops characters that are not drawn, such as soft hyphens and variation selectors.
+    private static func visible(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            $0.properties.generalCategory != .format && !$0.properties.isVariationSelector
+        }))
+    }
+
     /// Whole-word match: true if any phrase appears as consecutive words of the text.
+    /// Hidden characters are tried both as nothing and as a break between words.
     private static func contains(_ text: String, anyOf phrases: [[Substring]]) -> Bool {
-        let words = words(text)
-        return phrases.contains { phrase in
-            words.indices.contains { words[$0...].starts(with: phrase) }
+        [words(text), words(visible(text))].contains { words in
+            phrases.contains { phrase in
+                words.indices.contains { words[$0...].starts(with: phrase) }
+            }
         }
     }
 
@@ -154,8 +197,9 @@ public struct RiskPolicy: Sendable {
         contains(control.name, anyOf: riskyNames)
     }
 
+    /// True when there is nothing to read: empty, spaces, invisible characters or an icon glyph.
     private static func isBlank(_ name: String) -> Bool {
-        name.allSatisfy(\.isWhitespace)
+        words(visible(name)).isEmpty
     }
 
     // MARK: - Keys
@@ -169,25 +213,40 @@ public struct RiskPolicy: Sendable {
     ]
 
     private static let keyAliases = [
-        "enter": "return", "\n": "return", "\r": "return", "\r\n": "return", " ": "space",
+        "enter": "return",
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd",
         "control": "ctrl", "del": "delete", "backspace": "delete",
         "kp_enter": "return", "numpad_enter": "return",
         "cmd_l": "cmd", "cmd_r": "cmd", "command_l": "cmd", "command_r": "cmd",
+        "rightcontrol": "ctrl", "rightshift": "shift", "alt": "option", "rightoption": "option", "fn": "function",
     ]
 
     /// The only keys allowed on their own in a password field. Any other may type a character.
     private static let textlessKeys: Set<String> = [
         "return", "tab", "escape", "esc", "delete", "forward_delete",
-        "left", "right", "up", "down", "home", "end", "shift", "option", "alt",
+        "left", "right", "up", "down", "home", "end", "shift", "option", "function",
     ]
 
-    /// Lower-cases key names, resolves aliases and splits combinations such as "cmd+return".
+    /// Splits combinations such as "cmd+return", then trims, lower-cases and resolves aliases.
+    /// The controller trims and lower-cases too, so "Return " presses Return.
     private static func normalise(_ names: [String]) -> Set<String> {
         let parts = names.flatMap { name in
             name.count > 1 ? name.split(separator: "+").map(String.init) : [name]
         }
-        return Set(parts.map { keyAliases[$0.lowercased()] ?? $0.lowercased() })
+        return Set(parts.map(keyName))
+    }
+
+    private static func keyName(_ part: String) -> String {
+        // What the controller's trimming removes: white space and the four separator controls.
+        let isPadding: (Character) -> Bool = { $0.isWhitespace || ("\u{1C}"..."\u{1F}").contains($0) }
+        // A name that is only white space is that key itself.
+        if part.allSatisfy(isPadding) {
+            if part.contains(where: \.isNewline) { return "return" }
+            return part.contains("\t") ? "tab" : "space"
+        }
+        let trimmed = part.drop(while: isPadding).reversed().drop(while: isPadding).reversed()
+        let name = String(trimmed).lowercased()
+        return keyAliases[name] ?? name
     }
 
     /// Whether the action would put text into a field.

@@ -43,10 +43,10 @@ private let unnamedRisky = [mail, messages] + chats + shops
 
 private func control(
     _ name: String, ref: String = "1", role: String = "button",
-    protected: Bool = false, focused: Bool = false
+    protected: Bool = false, focused: Bool = false, enabled: Bool = true, bounds: CGRect? = nil
 ) -> Control {
-    Control(ref: ref, role: role, name: name, actions: [], bounds: nil,
-            protected: protected, enabled: true, focused: focused)
+    Control(ref: ref, role: role, name: name, actions: [], bounds: bounds,
+            protected: protected, enabled: enabled, focused: focused)
 }
 
 private func judge(
@@ -200,7 +200,7 @@ func clickingSomethingUnnamedAsksWhereItCouldSendOrBuy(place: Place) {
 
 @Test(arguments: unnamedRisky)
 func clickingSomethingNamedAndHarmlessIsAllowed(place: Place) {
-    #expect(judge(.click(point), in: place, target: control("Search")) == .allow)
+    #expect(judge(.click(point), in: place, target: control("Search", role: "link")) == .allow)
 }
 
 @Test func clickingSomethingUnnamedInNotesIsAllowed() {
@@ -323,6 +323,115 @@ func otherCommandDeletesInFinderAsk(keys: [String]) {
                   ["command_l", "enter"], ["Command_R", "KP_Enter"]])
 func keyVariantsAreRecognised(keys: [String]) {
     #expect(isAsk(judge(.key(keys), in: keys.count == 1 ? mail : notes)))
+}
+
+// MARK: - Padded key names
+
+@Test(arguments: [
+    (["return "], mail), (["\tEnter\n"], mail), (["cmd", " return"], notes), ([" cmd ", "return"], safari),
+    (["cmd + return"], notes), (["cmd", "delete "], finder), ([" cmd", "v "], terminals[0]),
+    (["return\u{1F}"], mail), (["\n"], mail), (["\r"], mail),
+])
+func paddedKeyNamesStillAsk(keys: [String], place: Place) {
+    #expect(isAsk(judge(.key(keys), in: place)))
+}
+
+@Test(arguments: [["cmd", " v"], ["v "], [" "], ["cmd", "V\n"]])
+func paddedKeyNamesStillCannotEnterAPassword(keys: [String]) {
+    #expect(isRefuse(judge(.key(keys), controls: [control("Password", protected: true, focused: true)])))
+}
+
+// MARK: - Names with nothing to read
+
+@Test(arguments: ["\u{200B}", "\u{E001}"])
+func anInvisibleOrIconOnlyNameCountsAsUnnamed(name: String) {
+    #expect(isAsk(judge(.click(point), in: mail, target: control(name))))
+    #expect(isAsk(judge(.press(ref: "1"), in: messages, target: control(name))))
+}
+
+@Test(arguments: ["Se\u{AD}nd", "Pay\u{FE0F}", "De\u{200D}lete", "Send\u{200B}now"])
+func hiddenCharactersDoNotHideARiskyName(name: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+// MARK: - Tab then Space or Return
+
+@Test(arguments: [MacAction.type("hi\t "), .type("hi\t\n"), .type("\tmore words"), .key(["tab", "space"]),
+                  .key(["Tab", "return"]), .key(["tab+enter"]), .key(["\t", " "])],
+      ["textbox", "textarea", "button"])
+func tabThenSpaceOrReturnAsks(action: MacAction, role: String) {
+    #expect(isAsk(judge(action, controls: [control("Body", role: role, focused: true)])))
+}
+
+@Test(arguments: [MacAction.type("a b\tc"), .type("a\nb\t"), .key(["tab"]), .key(["shift", "tab"])])
+func tabAfterSpaceOrReturnIsAllowed(action: MacAction) {
+    #expect(judge(action, controls: [control("Body", role: "textarea", focused: true)]) == .allow)
+}
+
+@Test func settingTextWithATabIsAllowed() {
+    #expect(judge(.setText(ref: "1", text: "a\t b"), target: control("Body", role: "textbox")) == .allow)
+}
+
+// MARK: - Purchases
+
+@Test(arguments: ["Place your order", "Subscribe", "Book now", "Donate"])
+func pressingPurchaseLabelsAsks(name: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+@Test(arguments: [MacAction.press(ref: "1"), .click(point)])
+func anyButtonOnAPaymentPageAsks(action: MacAction) {
+    #expect(isAsk(judge(action, in: checkoutPage, target: control("Continue"))))
+    #expect(isAsk(judge(action, in: checkoutPage)))
+    #expect(judge(action, in: checkoutPage, target: control("Card number", role: "textbox")) == .allow)
+    #expect(judge(action, in: checkoutPage, target: control("Help", role: "link")) == .allow)
+}
+
+// MARK: - Clicks without a target
+
+private let around = CGRect(x: 0, y: 0, width: 100, height: 100)
+private let close = CGRect(x: 5, y: 5, width: 20, height: 10)
+
+@Test func aClickWithoutATargetJudgesTheControlUnderThePoint() {
+    let toolbar = control("Toolbar", ref: "1", role: "toolbar", bounds: around)
+    let send = control("Send", ref: "2", bounds: close)
+    #expect(judge(.click(point), in: safari, controls: [toolbar, send])
+        == .ask(reason: "This presses “Send” in Safari."))
+}
+
+@Test func onlyTheSmallestEnabledControlUnderThePointCounts() {
+    let group = control("Delete", ref: "1", role: "group", bounds: around)
+    let bold = control("Bold", ref: "2", bounds: close)
+    let disabled = control("Send", ref: "3", enabled: false, bounds: close)
+    let elsewhere = control("Pay", ref: "4", bounds: CGRect(x: 50, y: 50, width: 5, height: 5))
+    #expect(judge(.click(point), controls: [group, bold, disabled, elsewhere]) == .allow)
+}
+
+// MARK: - Right-hand modifiers
+
+@Test(arguments: [(["rightcontrol", "m"], terminals[0]), (["cmd", "rightshift", "d"], mail)])
+func rightHandModifiersAreRecognised(keys: [String], place: Place) {
+    #expect(isAsk(judge(.key(keys), in: place)))
+}
+
+@Test(arguments: [["rightshift", "tab"], ["rightoption", "left"], ["fn", "down"]])
+func modifiersAloneDoNotCountAsTypingInAPasswordField(keys: [String]) {
+    #expect(judge(.key(keys), controls: [control("Password", protected: true, focused: true)]) == .allow)
+}
+
+// MARK: - Space in text fields
+
+@Test(arguments: ["textbox", "textarea", "combobox"])
+func typingSpacesInATextFieldWithARiskyNameIsAllowed(role: String) {
+    let field = control("Write a post", role: role, focused: true)
+    #expect(judge(.type("hello there"), controls: [field]) == .allow)
+    #expect(judge(.key(["space"]), controls: [field]) == .allow)
+    #expect(judge(.type("dark mode"), in: settings, controls: [field]) == .allow)
+}
+
+@Test func spaceOnAFocusedRiskyButtonStillAsks() {
+    #expect(isAsk(judge(.key(["space"]), controls: [control("Post", focused: true)])))
+    #expect(isAsk(judge(.type("hello there"), controls: [control("Post", focused: true)])))
 }
 
 // MARK: - Reasons
