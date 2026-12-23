@@ -278,7 +278,7 @@ public actor TaskRunner {
     private func modelGoesOn() {
         hasReplied = true
         hasGoneOn = true
-        settled?.cancel()
+        stopSettling()
     }
 
     private var isBusy: Bool { action != nil || !queue.isEmpty }
@@ -304,9 +304,22 @@ public actor TaskRunner {
         }
     }
 
+    /// While an answer is still on its way out, the model may be waiting for it.
+    /// Then `startNext()`'s task starts this again once the answer is sent, and
+    /// `waitForModel()` ends the run if that never happens.
     private func settle() {
+        stopSettling()
+        guard !isOver else { return }
+        let deadline = now() + Self.settling
+        settled = Task {
+            try? await sleep(deadline)
+            if !Task.isCancelled, !isAnswering { conclude(.finished) }
+        }
+    }
+
+    private func stopSettling() {
         settled?.cancel()
-        settled = end({ _ in .finished }, after: Self.settling)
+        settled = nil
     }
 
     // MARK: - Limits
@@ -371,6 +384,8 @@ public actor TaskRunner {
             waitForModel()
             await send(answer, for: call)
             isAnswering = false
+            // The model has the answer only now, so its moment begins again.
+            if settled != nil { settle() }
             startNext()
         }
     }
@@ -383,7 +398,7 @@ public actor TaskRunner {
         } catch {
             // The connection was renewed or broke.
             isAnswerLost = true
-            settled?.cancel()
+            stopSettling()
             seen = nil
             for index in queue.indices { queue[index].seen = nil }
         }

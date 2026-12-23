@@ -754,6 +754,36 @@ private let done = "Done. Look again to see what changed."
         await expectCleanEnd(.failed("There was no answer for 60 seconds."))
     }
 
+    /// Both idles can belong to turns from before the answer.
+    private func beginWithAStuckAnswer() async {
+        rig.hold(.answer)
+        await rig.begin()
+        rig.send(call("look"), .idle)
+        await until { rig.isWaiting(.answer) }
+        rig.clock.advance(to: 1)
+        rig.send(.idle)
+        await until { rig.clock.deadlines == [6, 61, 600] }
+        rig.clock.advance(to: 6)
+    }
+
+    @Test func anAnswerOnItsWayKeepsTheRunOpen() async {
+        await beginWithAStuckAnswer()
+        rig.release(.answer)
+        // The model gets its moment once it has the answer.
+        await until { rig.clock.deadlines.contains(11) || rig.hasEnded }
+        #expect(!rig.hasEnded)
+        rig.clock.advance(to: 11)
+        await expectCleanEnd(.finished)
+    }
+
+    @Test func anAnswerThatNeverGetsOutFailsTheRun() async {
+        await beginWithAStuckAnswer()
+        await until { rig.clock.deadlines == [61, 600] || rig.hasEnded }
+        rig.clock.advance(to: 61)
+        await expectCleanEnd(.failed("There was no answer for 60 seconds."))
+        rig.release(.answer)
+    }
+
     /// The model does not know that the first press was done.
     @Test func aRepeatedCallAfterALostAnswerNeedsALook() async {
         let runner = await rig.begin()
