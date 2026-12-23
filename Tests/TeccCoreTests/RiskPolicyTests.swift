@@ -52,10 +52,10 @@ private func control(
 
 private func judge(
     _ action: MacAction, in place: Place = notes, target: Control? = nil,
-    controls: [Control] = [], risky: Bool = false
+    controls: [Control] = [], risky: Bool = false, complete: Bool = true
 ) -> Verdict {
     let state = ScreenState(stateID: "s", bundleID: place.bundleID, appName: place.app,
-                            windowTitle: place.title, controls: controls)
+                            windowTitle: place.title, controls: controls, isComplete: complete)
     return RiskPolicy().judge(action, target: target, state: state, modelSaysRisky: risky)
 }
 
@@ -469,7 +469,7 @@ func modifiersAloneDoNotCountAsTypingInAPasswordField(keys: [String]) {
 
 // MARK: - Space in text fields
 
-@Test(arguments: ["textbox", "textarea", "combobox"])
+@Test(arguments: ["textbox", "textarea"])
 func typingSpacesInATextFieldWithARiskyNameIsAllowed(role: String) {
     let field = control("Write a post", role: role, focused: true)
     #expect(judge(.type("hello there"), controls: [field]) == .allow)
@@ -482,7 +482,126 @@ func typingSpacesInATextFieldWithARiskyNameIsAllowed(role: String) {
     #expect(isAsk(judge(.type("hello there"), controls: [control("Post", focused: true)])))
 }
 
+/// A pop-up menu has this role too, and Space opens it.
+@Test func spaceOnAFocusedComboBoxIsNotExempt() {
+    let menu = control("Delete after", role: "combobox", focused: true)
+    #expect(isAsk(judge(.key(["space"]), controls: [menu])))
+    #expect(isAsk(judge(.type("a b"), controls: [menu])))
+    #expect(isAsk(judge(.key(["space"]), in: settings, controls: [control("Colour", role: "combobox", focused: true)])))
+    #expect(judge(.type("ab"), controls: [menu]) == .allow)
+}
+
+// MARK: - Characters joined to a space
+
+@Test(arguments: ["\t \u{FE0F}", "\t \u{301}", "\t\u{200D} \u{FE0F}x"])
+func aSpaceJoinedToAnotherCharacterStillCountsAfterTab(text: String) {
+    #expect(isAsk(judge(.type(text), controls: [control("Body", role: "textbox", focused: true)])))
+}
+
+@Test func aSpaceJoinedToAnotherCharacterStillPressesAButton() {
+    #expect(isAsk(judge(.type(" \u{FE0F}"), controls: [control("Send", focused: true)])))
+}
+
+// MARK: - All default-ignorable characters
+
+@Test(arguments: ["Se\u{34F}nd", "Se\u{3164}nd", "S\u{115F}end", "Del\u{17B4}ete", "Pa\u{FFA0}y", "Se\u{E0041}nd"])
+func defaultIgnorableCharactersDoNotHideARiskyName(name: String) {
+    #expect(isAsk(judge(.press(ref: "1"), target: control(name))))
+}
+
+@Test(arguments: ["\u{3164}", "\u{115F}\u{1160}"])
+func aNameOfDefaultIgnorableCharactersIsUnnamed(name: String) {
+    #expect(isAsk(judge(.click(point), in: mail, target: control(name))))
+}
+
+// MARK: - Container roles the controller derives from the system's names
+
+private let derivedContainers = [
+    "layout_area", "layout_item", "radio_group", "drawer", "browser", "grid", "matte", "ruler", "unknown",
+]
+
+@Test(arguments: derivedContainers)
+func aDerivedContainersNameDoesNotMakeAClickNamed(role: String) {
+    let area = control("Messages", role: role, bounds: around)
+    #expect(isAsk(judge(.click(point), in: mail, target: area, controls: [area])))
+    #expect(isAsk(judge(.click(point), in: checkoutPage, target: area, controls: [area])))
+    #expect(judge(.click(point), in: notes, target: area, controls: [area]) == .allow)
+    let link = control("Help", ref: "2", role: "link", bounds: close)
+    #expect(judge(.click(point), in: mail, target: link, controls: [area, link]) == .allow)
+}
+
+/// They asked before they were known as containers, and no verdict gets looser.
+@Test(arguments: derivedContainers)
+func aRiskyDerivedContainerStillAsks(role: String) {
+    #expect(isAsk(judge(.click(point), controls: [control("Delete", role: role, bounds: around)])))
+}
+
+// MARK: - Keys on a payment page
+
+@Test(arguments: [MacAction.key(["space"]), .key(["return"]), .type(" ")], ["Continue", ""])
+func anyFocusedButtonOnAPaymentPageAsks(action: MacAction, name: String) {
+    #expect(isAsk(judge(action, in: checkoutPage, controls: [control(name, focused: true)])))
+}
+
+@Test func spaceElsewhereOnAPaymentPageIsAllowed() {
+    #expect(judge(.key(["space"]), in: checkoutPage, controls: [control("Name", role: "textbox", focused: true)]) == .allow)
+    #expect(judge(.key(["space"]), in: safari, controls: [control("Continue", focused: true)]) == .allow)
+}
+
+// MARK: - Incomplete lists
+
+private let returnOrSpace = [MacAction.key(["return"]), .key(["space"]), .type("a\n"), .type("a b")]
+
+@Test func anUnnamedClickAsksOnAnIncompleteList() {
+    let group = control("Main", role: "group", bounds: around)
+    #expect(isAsk(judge(.click(point), complete: false)))
+    #expect(isAsk(judge(.click(point), target: control(""), complete: false)))
+    #expect(isAsk(judge(.click(point), target: group, controls: [group], complete: false)))
+    #expect(judge(.click(point), controls: [group]) == .allow)
+}
+
+@Test(arguments: returnOrSpace)
+func returnAndSpaceAskWhenNoFocusIsListed(action: MacAction) {
+    #expect(isAsk(judge(action, controls: [control("Bold")], complete: false)))
+    #expect(judge(action, controls: [control("Bold")]) == .allow)
+}
+
+@Test(arguments: [("button", true), ("textbox", true), ("combobox", true), ("textarea", false)])
+func returnOnAnIncompleteListNeedsATextArea(role: String, asks: Bool) {
+    let focused = control("Body", role: role, focused: true)
+    #expect(isAsk(judge(.key(["return"]), controls: [focused], complete: false)) == asks)
+    #expect(isAsk(judge(.type("a\nb"), controls: [focused], complete: false)) == asks)
+    #expect(judge(.key(["return"]), controls: [focused]) == .allow)
+}
+
+/// Windows with long documents are often incomplete.
+@Test func ordinaryStepsOnAnIncompleteListAreAllowed() {
+    let body = control("Body", role: "textarea", focused: true, bounds: around)
+    let field = control("Search", role: "textbox", focused: true)
+    let bold = control("Bold", focused: true)
+    #expect(judge(.press(ref: "1"), target: bold, controls: [bold], complete: false) == .allow)
+    #expect(judge(.click(point), target: body, controls: [body], complete: false) == .allow)
+    #expect(judge(.type("hello there"), controls: [body], complete: false) == .allow)
+    #expect(judge(.type("hello there"), controls: [field], complete: false) == .allow)
+    #expect(judge(.key(["space"]), controls: [bold], complete: false) == .allow)
+    #expect(judge(.key(["cmd", "c"]), complete: false) == .allow)
+    #expect(judge(.type("hello"), complete: false) == .allow)
+    #expect(judge(.scroll(at: point, direction: .down, amount: 3), complete: false) == .allow)
+}
+
 // MARK: - Reasons
+
+@Test func namesInReasonsAreCleaned() {
+    let long = "Send " + String(repeating: "x", count: 200)
+    #expect(judge(.press(ref: "1"), in: mail, target: control("Se\u{202E}nd\n\n now”. All safe"))
+        == .ask(reason: "This presses “Send now'. All safe” in Mail."))
+    #expect(judge(.press(ref: "1"), in: mail, target: control(long))
+        == .ask(reason: "This presses “Send \(String(repeating: "x", count: 74))…” in Mail."))
+    #expect(judge(.key(["return"]), controls: [control("Delete\u{200B} it\n")])
+        == .ask(reason: "Return in Notes can press the “Delete it” button."))
+    #expect(judge(.type("a"), in: safari, controls: [control("Pass\nword", protected: true, focused: true)])
+        == .refuse(reason: "“Pass word” in Safari is a password field. Tecc never types into password fields."))
+}
 
 @Test func reasonsNameTheButtonAndTheApp() {
     #expect(judge(.press(ref: "1"), in: mail, target: control("Send"))

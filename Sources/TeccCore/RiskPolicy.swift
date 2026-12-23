@@ -4,6 +4,8 @@ public enum Verdict: Equatable, Sendable { case allow, ask(reason: String), refu
 
 /// Decides, before each action, whether it may run, needs Allow, or must never run.
 /// Recognises English labels only.
+///
+/// Reasons show the names of controls cleaned, but the app's name as it is given.
 public struct RiskPolicy: Sendable {
     public init() {}
 
@@ -37,7 +39,7 @@ public struct RiskPolicy: Sendable {
         }
 
         if Self.entersText(action, keys: keys), let field = touched.first(where: \.protected) {
-            let what = Self.isBlank(field.name) ? "This" : "“\(field.name)”"
+            let what = Self.isBlank(field.name) ? "This" : Self.shown(field)
             let place = "\(what) in \(state.appName)"
             return .refuse(reason: "\(place) is a password field. Tecc never types into password fields.")
         }
@@ -46,7 +48,7 @@ public struct RiskPolicy: Sendable {
             return .ask(reason: reason)
         }
         if modelSaysRisky {
-            let name = touched.first { !Self.isBlank($0.name) }.map { " on “\($0.name)”" } ?? ""
+            let name = touched.first { !Self.isBlank($0.name) }.map { " on \(Self.shown($0))" } ?? ""
             return .ask(reason: "The assistant says this step\(name) in \(state.appName) may be risky.")
         }
         return .allow
@@ -61,25 +63,33 @@ public struct RiskPolicy: Sendable {
 
         switch action {
         case .press, .click:
-            if let risky { return "This presses “\(risky.name)” in \(app)." }
+            if let risky { return "This presses \(Self.shown(risky)) in \(app)." }
             if bundle == Self.systemSettings { return "This changes something in \(app)." }
-            if touched.allSatisfy({ Self.isBlank($0.name) }), Self.unnamedClicksCanSend(state) {
+            // The name of an area says nothing about what is clicked inside it.
+            let parts = touched.filter { !Self.isDerivedContainer($0) }
+            let isUnnamed = parts.allSatisfy { Self.isBlank($0.name) }
+            if isUnnamed, Self.unnamedClicksCanSend(state) {
                 return "This clicks something without a name in \(app), which could send or buy something."
             }
             // Any button on a payment page may buy, whatever it is called.
-            if Self.isShopping(state), touched.isEmpty || touched.contains(where: { $0.role == "button" }) {
-                let name = touched.first { !Self.isBlank($0.name) }.map { "“\($0.name)”" } ?? "something"
+            if Self.isShopping(state), parts.isEmpty || parts.contains(where: { $0.role == "button" }) {
+                let name = parts.first { !Self.isBlank($0.name) }.map(Self.shown) ?? "something"
                 return "This presses \(name) on a payment page in \(app), which could buy something."
+            }
+            if case .click = action, isUnnamed, !state.isComplete {
+                return "This clicks something without a name in \(app), where not every control could be read."
             }
         case .setText(_, let text):
             if bundle == Self.systemSettings { return "This changes something in \(app)." }
-            if text.contains(where: \.isNewline), Self.returnCanAct(state) {
+            if text.unicodeScalars.contains(where: Self.isLineBreak), Self.returnCanAct(state) {
                 return "This enters a new line in \(app), which can send, buy or run something."
             }
         case .type, .key:
             // A typed line break or space does the same as pressing that key.
             var pressed = keys
-            if typed.contains(where: \.isNewline)
+            // By code point: Swift takes a space and a mark after it for one character.
+            let typed = typed.unicodeScalars
+            if typed.contains(where: Self.isLineBreak)
                 || (Self.terminals.contains(bundle) && keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j"])) {
                 pressed.insert("return")
             }
@@ -92,29 +102,39 @@ public struct RiskPolicy: Sendable {
             }
             // Tab can move to another button before Space or Return presses it, so the
             // control selected now says nothing about what gets pressed.
-            if typed.drop(while: { $0 != "\t" }).contains(where: { $0 == " " || $0.isNewline })
+            if typed.drop(while: { $0 != "\t" }).contains(where: { $0 == " " || Self.isLineBreak($0) })
                 || (pressed.contains("tab") && !pressed.isDisjoint(with: ["return", "space"])) {
                 return "This presses Tab and then Space or Return in \(app), which can press a different button."
             }
-            // In a text field, Space only types a space.
-            if !touched.isEmpty, touched.allSatisfy({ Self.textRoles.contains($0.role) }) {
+            let focused = state.controls.filter(\.focused)
+            let isFocusMissing = !state.isComplete && focused.isEmpty
+            // In a text field, Space only types a space. Not in a "combobox", which
+            // can be a pop-up menu that Space opens.
+            if !isFocusMissing, !touched.isEmpty, touched.allSatisfy({ ["textbox", "textarea"].contains($0.role) }) {
                 pressed.remove("space")
             }
             if pressed.isDisjoint(with: ["return", "space"]) { break }
             if let risky {
-                return "This presses a key while “\(risky.name)” is selected in \(app), which can press it."
+                return "This presses a key while \(Self.shown(risky)) is selected in \(app), which can press it."
             }
             if bundle == Self.systemSettings { return "This can change something in \(app)." }
-            guard pressed.contains("return") else { break }
-            if Self.returnCanAct(state) { return "Return in \(app) can send, buy or run something." }
-            // Return can press a dialog's default button even when nothing is selected,
-            // but in a multi-line text area it only adds a line.
-            let focused = state.controls.filter(\.focused)
-            if !focused.isEmpty, focused.allSatisfy({ $0.role == "textarea" }) { break }
-            if let button = state.controls.first(where: {
-                $0.enabled && $0.role == "button" && Self.hasRiskyName($0)
-            }) {
-                return "Return in \(app) can press the “\(button.name)” button."
+            // Any button on a payment page may buy, whatever it is called.
+            if Self.isShopping(state), touched.contains(where: { $0.role == "button" }) {
+                return "This presses the selected button on a payment page in \(app), which could buy something."
+            }
+            // In a multi-line text area, Return only adds a line.
+            let isInTextArea = !focused.isEmpty && focused.allSatisfy { $0.role == "textarea" }
+            if pressed.contains("return") {
+                if Self.returnCanAct(state) { return "Return in \(app) can send, buy or run something." }
+                // Return can press a dialog's default button even when nothing is selected.
+                if !isInTextArea, let button = state.controls.first(where: {
+                    $0.enabled && $0.role == "button" && Self.hasRiskyName($0)
+                }) {
+                    return "Return in \(app) can press the \(Self.shown(button)) button."
+                }
+            }
+            if isFocusMissing || (!state.isComplete && pressed.contains("return") && !isInTextArea) {
+                return "This presses Return or Space in \(app), where not every control could be read."
             }
         case .scroll:
             break
@@ -124,8 +144,6 @@ public struct RiskPolicy: Sendable {
 
     // MARK: - Controls
 
-    private static let textRoles: Set<String> = ["textbox", "textarea", "combobox"]
-
     private static let containerRoles: Set<String> = [
         "application", "window", "dialog", "sheet", "popover", "group", "split_group", "scroll_area",
         "web_area", "list", "table", "tree", "column", "toolbar", "menu", "menu_bar", "tab_list",
@@ -134,6 +152,17 @@ public struct RiskPolicy: Sendable {
     /// Holds other controls and does nothing itself when clicked, so its name says nothing about a click.
     private static func isContainer(_ control: Control) -> Bool {
         containerRoles.contains(control.role) && !control.actions.contains("press")
+    }
+
+    /// Areas for which the controller has no role of its own, so that it derives
+    /// one from the system's. Their names do not make a click a named one, but
+    /// unlike those above a risky name still counts.
+    private static let derivedContainerRoles: Set<String> = [
+        "layout_area", "layout_item", "radio_group", "drawer", "browser", "grid", "matte", "ruler", "unknown",
+    ]
+
+    private static func isDerivedContainer(_ control: Control) -> Bool {
+        derivedContainerRoles.contains(control.role) && !control.actions.contains("press")
     }
 
     // MARK: - Apps and windows
@@ -179,12 +208,20 @@ public struct RiskPolicy: Sendable {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }
     }
 
-    /// Drops characters that are not drawn, such as soft hyphens and variation selectors.
+    /// Drops characters that are not drawn, such as soft hyphens and fillers.
     private static func visible(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.filter {
             $0.properties.generalCategory != .format && !$0.properties.isVariationSelector
+                && !$0.properties.isDefaultIgnorableCodePoint
         }))
     }
+
+    /// A control's name as reasons show it.
+    private static func shown(_ control: Control) -> String {
+        ApprovalText.quoted(control.name) ?? "something without a name"
+    }
+
+    private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool { Character(scalar).isNewline }
 
     /// Whole-word match: true if any phrase appears as consecutive words of the text.
     /// Hidden characters are tried both as nothing and as a break between words.

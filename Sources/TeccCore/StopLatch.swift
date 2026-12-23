@@ -5,7 +5,7 @@ public enum StopReason: Sendable, Equatable { case mouseMoved, doubleEscape, but
 
 /// The single stopped/running state. Safe to use from any thread.
 public final class StopLatch: Sendable {
-    private let stopped = Mutex(false)
+    private let state = Mutex((isStopped: false, stops: 0))
     private let onStop: @Sendable (StopReason) -> Void
 
     /// `onStop` runs on the thread that called `stop(_:)`, which for human
@@ -16,13 +16,18 @@ public final class StopLatch: Sendable {
         self.onStop = onStop
     }
 
-    public var isStopped: Bool { stopped.withLock { $0 } }
+    public var isStopped: Bool { state.withLock { $0.isStopped } }
+
+    /// How often running changed to stopped. Shows a stop that was already
+    /// followed by `resumeByUser()`.
+    var stopCount: Int { state.withLock { $0.stops } }
 
     /// Only the call that changes running to stopped runs `onStop`.
     public func stop(_ reason: StopReason) {
-        let first = stopped.withLock { stopped in
-            if stopped { return false }
-            stopped = true
+        let first = state.withLock { state in
+            if state.isStopped { return false }
+            state.isStopped = true
+            state.stops += 1
             return true
         }
         // Outside the lock, so that onStop may use the latch.
@@ -30,7 +35,7 @@ public final class StopLatch: Sendable {
     }
 
     public func resumeByUser() {
-        stopped.withLock { $0 = false }
+        state.withLock { $0.isStopped = false }
     }
 }
 

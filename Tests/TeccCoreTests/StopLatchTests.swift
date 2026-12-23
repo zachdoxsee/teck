@@ -48,6 +48,17 @@ struct StopLatchTests {
         #expect(recorder.seen == [.doubleEscape, .button])
     }
 
+    @Test func countsStopsAlsoAfterResuming() {
+        let latch = Recorder().makeLatch()
+        #expect(latch.stopCount == 0)
+        latch.stop(.button)
+        latch.stop(.button)
+        latch.resumeByUser()
+        #expect(latch.stopCount == 1)
+        latch.stop(.button)
+        #expect(latch.stopCount == 2)
+    }
+
     @Test func stopsFromManyThreadsRunOnStopOnce() {
         for _ in 0..<50 {
             let recorder = Recorder()
