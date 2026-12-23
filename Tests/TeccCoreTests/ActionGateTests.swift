@@ -439,6 +439,13 @@ private let every: [MacAction] = [
         #expect(await rig.gate().perform(.type("ab c"), seen: state, modelSaysRisky: false) == .done)
     }
 
+    @Test func spaceOnAnUnnamedControlNamesWhatItHolds() async {
+        let state = screen([control("", focused: true), control("Delete", ref: "2", role: "text", bounds: inner)])
+        let rig = Rig(state, answer: false)
+        #expect(await rig.gate().perform(.key(["space"]), seen: state, modelSaysRisky: false) == .refused("You said no"))
+        #expect(rig.questions.first?.contains("can press “Delete”.") == true)
+    }
+
     // MARK: - Tab
 
     @Test(arguments: [

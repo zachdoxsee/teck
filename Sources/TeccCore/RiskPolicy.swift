@@ -23,21 +23,16 @@ public struct RiskPolicy: Sendable {
         switch action {
         case .press(let ref):
             touched += state.controls.filter { $0.ref == ref }
-            // Without a name of its own, it is what is drawn in it, or what it is drawn in.
-            for blank in touched where Self.isBlank(blank.name) {
-                guard let bounds = blank.bounds?.integral else { continue }
-                nearby += state.controls.filter { other in
-                    guard other.enabled, !Self.isContainer(other), let around = other.bounds?.integral else { return false }
-                    return around.contains(bounds) || bounds.contains(around)
-                }
-            }
+            nearby = Self.inAndAround(touched, in: state)
         case .setText(let ref, _):
             touched += state.controls.filter { $0.ref == ref || $0.focused }
         case .type(let text):
             touched += state.controls.filter(\.focused)
+            nearby = Self.inAndAround(Self.pressable(touched), in: state)
             typed = text
         case .key(let names):
             touched += state.controls.filter(\.focused)
+            nearby = Self.inAndAround(Self.pressable(touched), in: state)
             keys = Set(Self.normalise(names))
         case .click(let given):
             guard let point = Self.landingPoint(given) else {
@@ -101,7 +96,7 @@ public struct RiskPolicy: Sendable {
                 let name = parts.first { !Self.isBlank($0.name) }.map(Self.shown) ?? "something"
                 return "This presses \(name) on a payment page in \(app), which could buy something."
             }
-            if case .click = action, isUnnamed, !state.isComplete {
+            if isUnnamed, !state.isComplete {
                 return "This clicks something without a name in \(app), where not every control could be read."
             }
         case .setText(_, let text):
@@ -139,12 +134,18 @@ public struct RiskPolicy: Sendable {
                 pressed.remove("space")
             }
             if pressed.isDisjoint(with: ["return", "space"]) { break }
-            if let risky {
+            if let risky = touched.first(where: Self.hasRiskyName) {
                 return "This presses a key while \(Self.shown(risky)) is selected in \(app), which can press it."
+            }
+            if let risky {
+                return """
+                    This presses a key while something without a name is selected in \(app), \
+                    which can press \(Self.shown(risky)).
+                    """
             }
             if bundle == Self.systemSettings { return "This can change something in \(app)." }
             // Any button on a payment page may buy, whatever it is called.
-            if Self.isShopping(state), touched.contains(where: { $0.role == "button" }) {
+            if Self.isShopping(state), (touched + nearby).contains(where: { $0.role == "button" }) {
                 return "This presses the selected button on a payment page in \(app), which could buy something."
             }
             // In a multi-line text area, Return only adds a line.
@@ -186,6 +187,25 @@ public struct RiskPolicy: Sendable {
     }
 
     // MARK: - Controls
+
+    /// For those without a name of their own: the enabled controls that are
+    /// drawn in them, or that they are drawn in.
+    private static func inAndAround(_ controls: [Control], in state: ScreenState) -> [Control] {
+        controls.filter { isBlank($0.name) }.compactMap(\.bounds?.integral).flatMap { bounds in
+            state.controls.filter { other in
+                guard other.enabled, !isContainer(other), let around = other.bounds?.integral else { return false }
+                return around.contains(bounds) || bounds.contains(around)
+            }
+        }
+    }
+
+    /// The focused controls that a space or new line can press. In a multi-line
+    /// text area these are only text, also when the area around it is listed as
+    /// focused too.
+    private static func pressable(_ focused: [Control]) -> [Control] {
+        let hasTextField = focused.contains { ["textbox", "textarea"].contains($0.role) }
+        return focused.filter { $0.role != "textarea" && !(hasTextField && isContainer($0)) }
+    }
 
     /// No control has the focus, but one that was not read may.
     private static func isFocusMissing(_ state: ScreenState) -> Bool {

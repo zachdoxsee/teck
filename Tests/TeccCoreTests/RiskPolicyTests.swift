@@ -705,6 +705,80 @@ func pressingSomethingUnnamedAsksWhereItCouldSendOrBuy(place: Place) {
     #expect(isAsk(judge(.press(ref: "1"), in: place, target: blank, controls: [bold, blank])))
 }
 
+/// The part that is missing could be its label.
+@Test(arguments: [notes, safari, finder, mail])
+func anUnnamedPressAsksOnAnIncompleteList(place: Place) {
+    let blank = control("", ref: "1", bounds: close)
+    #expect(isAsk(judge(.press(ref: "1"), in: place, target: blank, controls: [blank], complete: false)))
+    #expect(isAsk(judge(.press(ref: "1"), in: place, controls: [blank], complete: false)))
+    let bold = control("Bold", ref: "1", bounds: close)
+    #expect(judge(.press(ref: "1"), in: place, target: bold, controls: [bold], complete: false) == .allow)
+}
+
+// MARK: - Space and Return on something without a name
+
+private let pressing = [MacAction.key(["space"]), .key(["return"]), .type(" "), .type("a\n")]
+
+@Test(arguments: pressing, ["button", "image", "combobox", "checkbox"])
+func pressingAFocusedUnnamedControlCountsWhatIsInsideAndAround(action: MacAction, role: String) {
+    let reason = "This presses a key while something without a name is selected in Notes, which can press “Delete”."
+    let outer = control("", ref: "1", role: role, focused: true, bounds: around)
+    let inner = control("", ref: "1", role: role, focused: true, bounds: close)
+    // Not a button, which Return asks about wherever it is.
+    #expect(judge(action, controls: [outer, control("Delete", ref: "2", role: "text", bounds: close)]) == .ask(reason: reason))
+    #expect(judge(action, controls: [control("Delete", ref: "2", role: "row", bounds: around), inner]) == .ask(reason: reason))
+}
+
+@Test(arguments: pressing)
+func pressingAFocusedUnnamedControlIgnoresOthers(action: MacAction) {
+    let blank = control("", ref: "1", focused: true, bounds: close)
+    let others = [
+        control("Delete", ref: "2", role: "group", bounds: around),
+        control("Send", ref: "3", role: "text", enabled: false, bounds: around),
+        control("Pay", ref: "4", role: "text", bounds: box(50, 50, 5, 5)), control("Post", ref: "5", role: "text"),
+    ]
+    #expect(judge(action, controls: [blank] + others) == .allow)
+    let bold = control("Bold", ref: "1", focused: true, bounds: close)
+    #expect(judge(action, controls: [bold, control("Delete", ref: "2", role: "row", bounds: around)]) == .allow)
+}
+
+@Test func otherKeysOnAFocusedUnnamedControlAreAllowed() {
+    let blank = control("", ref: "1", focused: true, bounds: close)
+    let delete = control("Delete", ref: "2", role: "row", bounds: around)
+    for action in [MacAction.key(["left"]), .key(["tab"]), .type("a")] {
+        #expect(judge(action, controls: [delete, blank]) == .allow)
+    }
+}
+
+/// Spaces and new lines are text there. A single-line field sends with Return.
+@Test(arguments: ["button", "row"])
+func anUnnamedTextFieldIsNotJudgedByWhatIsAroundIt(role: String) {
+    let send = control("Send", ref: "2", role: role, bounds: around)
+    let beside = control("Send", ref: "3", role: role, bounds: box(25, 5, 20, 10))
+    func field(_ role: String) -> Control { control("", ref: "1", role: role, focused: true, bounds: close) }
+    for action in pressing { #expect(judge(action, controls: [send, field("textarea"), beside]) == .allow) }
+    #expect(judge(.key(["space"]), controls: [send, field("textbox"), beside]) == .allow)
+    #expect(judge(.type("a b"), controls: [send, field("textbox"), beside]) == .allow)
+    #expect(isAsk(judge(.key(["return"]), controls: [send, field("textbox")])))
+}
+
+/// The area around a text area can be listed as focused with it.
+@Test(arguments: pressing, ["", "Body"])
+func aFocusedAreaAroundATextAreaDoesNotAddItsButtons(action: MacAction, name: String) {
+    let page = control("", ref: "1", role: "web_area", focused: true, bounds: around)
+    let body = control(name, ref: "2", role: "textarea", focused: true, bounds: close)
+    let send = control("Send", ref: "3", role: "link", bounds: box(50, 50, 20, 10))
+    #expect(judge(action, controls: [page, body, send]) == .allow)
+    #expect(isAsk(judge(action, controls: [page, send])))
+}
+
+@Test func anUnnamedPartOfAButtonOnAPaymentPageAsks() {
+    let next = control("Continue", ref: "2", bounds: around)
+    let icon = control("", ref: "1", role: "image", focused: true, bounds: close)
+    #expect(judge(.key(["space"]), in: checkoutPage, controls: [next, icon])
+        == .ask(reason: "This presses the selected button on a payment page in Safari, which could buy something."))
+}
+
 // MARK: - Several hidden characters in one name
 
 @Test(arguments: [
