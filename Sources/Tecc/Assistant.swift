@@ -97,7 +97,7 @@ final class Assistant {
             control: control,
             startWatching: { [monitor] in
                 if monitor.start() { return nil }
-                return CGPreflightListenEventAccess() ? "Accessibility" : "Input Monitoring"
+                return CGPreflightListenEventAccess() ? "Device Control and Data Access" : "Input Monitoring"
             },
             isWatching: { [monitor] in monitor.isRunning },
             stopWatching: { [monitor] in monitor.stop() },

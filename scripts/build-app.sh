@@ -21,6 +21,12 @@ cp "$bin/Tecc" "$app/Contents/MacOS/Tecc"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 cp -R "$root/licenses" "$app/Contents/Resources/licenses"
 
+partial="$(mktemp)"
+xcrun actool "$root/Resources/Tecc.icon" --compile "$app/Contents/Resources" --app-icon Tecc \
+    --platform macosx --target-device mac --minimum-deployment-target 27.0 \
+    --output-partial-info-plist "$partial" --errors --warnings > /dev/null
+rm -f "$partial"
+
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,6 +37,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key>
     <string>Tecc</string>
     <key>CFBundleExecutable</key>
+    <string>Tecc</string>
+    <key>CFBundleIconFile</key>
+    <string>Tecc</string>
+    <key>CFBundleIconName</key>
     <string>Tecc</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>

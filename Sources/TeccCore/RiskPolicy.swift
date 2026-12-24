@@ -367,12 +367,14 @@ public struct RiskPolicy: Sendable {
 
     private static let securityPanes = [
         "Privacy & Security", "Security & Privacy", "Camera", "Microphone", "Screen & System Audio Recording",
-        "Screen Recording", "Full Disk Access", "Accessibility", "Automation", "Input Monitoring", "Files & Folders",
+        "Screen Recording", "Full Disk Access", "Accessibility", "Device Control and Data Access",
+        "Automation", "Input Monitoring", "Files & Folders",
         "Location Services", "Contacts", "Calendars", "Reminders", "Photos", "Speech Recognition", "Local Network",
         "App Management", "Developer Tools", "Lockdown Mode", "Sharing", "Remote Login", "Remote Management",
         "Users & Groups", "Touch ID & Password", "Touch ID & Passcode", "Login Password", "Passwords", "Lock Screen",
         "Login Items & Extensions", "Login Items", "Extensions", "Firewall", "FileVault", "VPN", "Device Management",
-        "Profiles", "Wallet", "Media & Apple Music", "Motion & Fitness", "HomeKit", "Analytics & Improvements",
+        "Profiles", "Wallet", "Media & Apple Music", "Motion & Fitness", "HomeKit", "Home",
+        "Passkeys Access for Web Browsers", "Analytics & Improvements",
         "Apple Advertising", "Sensitive Content Warning",
     ].map { words($0) }
     /// Buttons that change nothing. One with the name of a pane opens it. The

@@ -1,6 +1,6 @@
 # Tecc
 
-A native Mac app that will carry out typed requests on your Mac through a live AI model.
+A native Mac app that carries out what you type or say, by working your Mac through an AI model.
 
 This is early work. Its window shows which macOS access is missing, lets you choose the AI model, and stores your API key in the login keychain. Press Option-Space in any app and type a request, or hold it and say it.
 
@@ -43,7 +43,7 @@ Return, or a line break in typed text, needs Allow, because it can send a messag
 
 Tecc needs these, granted in System Settings under Privacy & Security:
 
-- Accessibility, to read controls and to send clicks and key presses (the app lists the second as "Keyboard and Mouse Control")
+- Device Control and Data Access, called Accessibility in the past, to read controls and to send clicks and key presses (the app lists the second as "Keyboard and Mouse Control")
 - Screen & System Audio Recording, to see the screen (the app lists it as "Screen Recording")
 - Input Monitoring, to notice when you move the mouse or press Escape twice, which stops it
 
@@ -51,7 +51,7 @@ macOS does not ask again after you chose Deny. Turn Tecc on there yourself. You 
 
 ## Third-party software
 
-Tecc will bundle [NVIDIA NOCA](https://github.com/NVIDIA/NOCA) (Apache-2.0) to control the Mac.
+The build bundles [NVIDIA NOCA](https://github.com/NVIDIA/NOCA) (Apache-2.0) to control the Mac.
 
 ## License
 

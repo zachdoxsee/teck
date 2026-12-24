@@ -317,6 +317,7 @@ func anImageDoesNotNameAButton(name: String) {
 
 @Test(arguments: [
     "Privacy & Security", "Camera", "Microphone", "Screen & System Audio Recording", "Full Disk Access", "Accessibility",
+    "Device Control and Data Access", "Home", "Passkeys Access for Web Browsers",
     "Automation", "Input Monitoring", "Files & Folders", "Location Services", "Sharing", "Users & Groups",
     "Touch ID & Password", "Lock Screen", "Login Items & Extensions", "Firewall", "FileVault", "VPN", "Device Management",
     "Wallet & Apple Pay", "Media & Apple Music", "Motion & Fitness", "HomeKit", "Analytics & Improvements", "Apple Advertising",

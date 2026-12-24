@@ -20,8 +20,8 @@ public struct PermissionStatus: Sendable {
     /// What to do if macOS does not ask, for example after Deny. Nil if nothing is missing.
     public var help: String? {
         var panes: [String] = []
-        // macOS keeps both under this name.
-        if !accessibility || !input { panes.append("Accessibility") }
+        // macOS 27 keeps both under this name. It was Accessibility before.
+        if !accessibility || !input { panes.append("Device Control and Data Access") }
         if !screen { panes.append("Screen & System Audio Recording") }
         if !listening { panes.append("Input Monitoring") }
         guard !panes.isEmpty else { return nil }
@@ -32,7 +32,7 @@ public struct PermissionStatus: Sendable {
     /// Without Input Monitoring, which `HumanInputMonitor.start()` decides.
     public var missingToStart: [String] {
         var names: [String] = []
-        if !accessibility { names.append("Accessibility") }
+        if !accessibility { names.append("Device Control and Data Access") }
         if !input { names.append("Keyboard and Mouse Control") }
         if !screen { names.append("Screen Recording") }
         return names
