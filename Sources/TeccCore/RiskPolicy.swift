@@ -452,7 +452,12 @@ public struct RiskPolicy: Sendable {
             if thingsToMake.contains(String(rest.first ?? "")) { rest = rest.dropFirst() }
         case "find":
             if let next = rest.firstIndex(where: { ["and", "or", "then"].contains($0) }), isRisky(rest[next...]) { return false }
-            rest = rest.filter { !thingsToMake.contains(String($0)) }[...]
+            // "Find a post", but not "Find a recipient Transfer".
+            rest = rest.indices.filter { index in
+                let before = String(all[index - 1])
+                return !thingsToMake.contains(String(all[index]))
+                    || !(["find", "a", "the", "my", "this", "s"] + kindsOfThings).contains(before)
+            }.map { all[$0] }[...]
         // Only the word right after it is what is not done.
         case "don" where rest.first == "t" && !all.dropFirst(2).starts(with: ["save"]): rest = rest.dropFirst(2)
         default: return false

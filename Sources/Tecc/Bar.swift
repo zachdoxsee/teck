@@ -101,6 +101,9 @@ final class Bar {
         if panel.mayTakeKeyboard { hide() } else { update { $0 = BarText() } }
     }
 
+    /// The same, unless nothing runs: then what there is to read stays.
+    func requestStopped() { if !panel.mayTakeKeyboard { stopped() } }
+
     /// While a request runs, the bar never has the keyboard.
     func setRunning(_ isRunning: Bool) {
         panel.mayTakeKeyboard = !isRunning

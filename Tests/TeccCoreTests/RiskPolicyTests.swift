@@ -82,7 +82,7 @@ private let password = control("Password", role: "textbox", protected: true, foc
     // The cards of web pages join their texts.
     "New York Times Subscribe", "New plan\nSubscribe", "New Order Buy", "New message Send", "New Payment Confirm",
     "New message Post", "Find duplicates then delete them", "Don't wait buy today", "Don't keep or delete", "Don't  Save",
-    "Find a flight buy", "Find and Replace in Files and delete",
+    "Find a flight buy", "Find people to tag Post", "Find recipient Transfer", "Find and Replace in Files and delete",
 ])
 func aButtonWithARiskyNameAsks(name: String) {
     for role in ["button", "menu_item", "menu_button", "checkbox", "switch"] { #expect(asks(control(name, role: role))) }

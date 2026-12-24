@@ -19,6 +19,7 @@ final class Voice {
     private lazy var escape = EscapeWatch { [unowned self] in
         silence()
         stop()
+        bar.requestStopped()
     }
     private var observers: [any NSObjectProtocol] = []
 
@@ -117,7 +118,9 @@ final class Voice {
             answers.silence()
             stop()
             bar.listen()
-        case .asking: stop()
+        case .asking:
+            stop()
+            bar.requestStopped()
         case .text(let text): bar.update { $0.hears(text) }
         case .loudness(let level): bar.model.loudness = level
         case .problem(let text):
