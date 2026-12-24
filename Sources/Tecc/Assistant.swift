@@ -26,6 +26,7 @@ final class Assistant {
     private let monitor: HumanInputMonitor
     private let card: Card
     private let outline = Outline()
+    private let cursor = AgentCursor()
     private let approval: ApprovalFlow
     /// Also read on the thread that stops the latch.
     private let client: Shared<NOCAClient?>
@@ -126,12 +127,15 @@ final class Assistant {
             // meant. Not earlier, because a request that cannot start may need
             // something done in that window.
             if NSApp.isActive, !setup.worksOnTecc { NSApp.hide(nil) }
+            cursor.show()
         case .ending:
+            cursor.hide()
             // Without any news it was stopped before it began.
             if latest == nil { bar.update { $0.isEnding() } }
             bar.setSharing(false)
             if closesWhenEnded { bar.hide() }
         case .idle:
+            cursor.hide()
             runner = nil
             closesWhenEnded = false
             bar.setRunning(false)
@@ -156,8 +160,9 @@ final class Assistant {
         let observed: any MacControl = if let recorder { ObservedControl(control, recorder: recorder) } else { control }
         let guarded = GuardedControl(observed, latch: latch, obstacle: { [weak self] in
             await self?.obstacle() ?? nil
-        }, makeWay: { [bar] point in
+        }, makeWay: { [bar, cursor, latch] point in
             await bar.makeWay(for: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
+            await cursor.move(to: point, unless: latch)
         })
         let gate = ActionGate(control: guarded, policy: RiskPolicy(), latch: latch, prompts: self, excluded: excluded)
         let feed = ScreenCapture(excluded: ExcludedApps(excluded)).makeFeed { [weak self] in await self?.beginsToShare() }
@@ -195,7 +200,12 @@ final class Assistant {
 extension Assistant: UserPrompts {
     func approve(_ summary: String) async -> Bool {
         bar.update { $0.isAsking(true) }
-        defer { bar.update { $0.isAsking(false) } }
+        // The mouse is the user's while the question is open.
+        cursor.hide()
+        defer {
+            bar.update { $0.isAsking(false) }
+            if desk.phase == .running, !latch.isStopped { cursor.show() }
+        }
         return await approval.approve(summary)
     }
 
@@ -205,6 +215,10 @@ extension Assistant: UserPrompts {
         guard let target else { return }
         await bar.makeWay(for: target)
         // Scrolling comes without a target, so nothing is outlined for it.
-        await outline.show(around: target, unless: latch)
+        async let outlined: Void = outline.show(around: target, unless: latch)
+        if let part = ScreenGeometry.visiblePart(of: target, in: Screens.displays()) {
+            await cursor.move(to: CGPoint(x: part.midX, y: part.midY), unless: latch)
+        }
+        await outlined
     }
 }
