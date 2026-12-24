@@ -55,7 +55,7 @@ final class Voice {
     func press(at time: TimeInterval) { if !isClosed { talk.press(at: time) } }
     func release(at time: TimeInterval) { talk.release(at: time) }
 
-    func say(_ answer: String, with voice: any StreamedVoice) {
+    func say(_ answer: String, with voice: (any StreamedVoice)?) {
         // Never into the open microphone.
         if talk.phase == .idle { answers.speak(answer, with: voice) }
     }

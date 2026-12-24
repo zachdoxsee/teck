@@ -163,7 +163,7 @@ struct RequestDeskTests {
             world.key = key
             desk.send("x")
             await untilIdle()
-            #expect(failure == "There is no Gemini key yet. Paste one in the Tecc window.")
+            #expect(failure == "There is no AI key yet. Paste one in the Tecc window.")
         }
         #expect(!world.steps.contains("access"))
     }

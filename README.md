@@ -2,11 +2,16 @@
 
 A native Mac app that will carry out typed requests on your Mac through a live AI model.
 
-This is early work. Its window shows which macOS access is missing and stores your Gemini API key in the login keychain. Press Option-Space in any app and type a request.
+This is early work. Its window shows which macOS access is missing, lets you choose the AI model, and stores your API key in the login keychain. Press Option-Space in any app and type a request, or hold it and say it.
 
-While a request runs, Tecc sends about one image a second of the display you are working on to Google, and the bar shows "Sharing screen". Passwords, Keychain Access, 1Password, Bitwarden and Tecc itself are left out of the images. Each time the model looks at a window, Tecc also sends the app's name, the window's title and the names of its controls. Moving the mouse, pressing Escape twice, Stop or Close ends the request. While Tecc asks you to press Allow, moving the mouse does not end it, so that you can reach the button.
+Tecc works with Claude, which is the default, and with Gemini. Each needs an API key of its own, and an account with credit.
 
-Tecc needs a Gemini API key of the paid tier. On the free tier, Google uses what is sent to improve its products, and that would include images of your screen. Tecc asks Google not to store the session and cancels it at the end. If the connection drops unexpectedly, Google may keep the session, with images of your screen, for up to about an hour.
+While a request runs, Tecc sends an image of the display you are working on to the AI service after each group of steps, and the bar shows that the screen is shared. Passwords, Keychain Access, 1Password, Bitwarden and Tecc itself are left out of the images. When you move the mouse, Tecc gives way and goes on afterwards. If you click, scroll or type, it waits for you to press Continue. Escape, Stop or Close ends the request.
+
+What happens to what is sent depends on the service:
+
+- Anthropic can keep it for up to 30 days when you use Claude Opus 5.6.
+- Google uses it to improve its products on the free tier, and that would include images of your screen, so the Gemini key has to be of the paid tier. Tecc asks Google not to store the requests.
 
 ## Build
 
@@ -29,10 +34,10 @@ Return, or a line break in typed text, needs Allow, because it can send a messag
 
 ## Limits
 
-- Besides Tecc itself, only four apps are left out of the images and of Tecc's reach: Passwords, Keychain Access, 1Password and Bitwarden. Any other password manager is visible to Google like every other app.
+- Besides Tecc itself, only four apps are left out of the images and of Tecc's reach: Passwords, Keychain Access, 1Password and Bitwarden. Any other password manager is visible to the AI service like every other app.
 - Tecc types nothing while a password field, or another app, protects the keyboard. Some apps do that all the time, such as a terminal with Secure Keyboard Entry turned on. Tecc cannot type until that ends.
 - Longer text is typed in pieces. If the focus moves to another ordinary field in the meantime, the rest goes there.
-- Mouse and keyboard tools count as you: if one moves the mouse or presses Escape twice, the request ends.
+- Mouse and keyboard tools count as you: if one moves the mouse, Tecc gives way, and if one presses Escape, the request ends.
 
 ## macOS access
 

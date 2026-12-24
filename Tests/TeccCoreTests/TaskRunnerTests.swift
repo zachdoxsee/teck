@@ -400,8 +400,8 @@ private let point = CGPoint(x: 15, y: 15)
     /// Nothing is done again, as nobody knows what the answer would have been.
     @Test(arguments: [
         (ComputerModelError.timedOut, TaskRunner.noAnswer),
-        (.limitReached, "The Google account has no credit left or has reached its limit."),
-        (.serviceFailed, "Google's service is not working right now. Try again later."),
+        (.limitReached, "The account of your AI key has no credit left or has reached its limit."),
+        (.serviceFailed, "The AI service is not working right now. Try again later."),
         (.unreadableAnswer, "The model's answer could not be read."),
     ])
     func aFailureOfTheServiceEndsTheRun(error: ComputerModelError, text: String) async {

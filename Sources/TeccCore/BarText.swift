@@ -36,6 +36,11 @@ public struct BarText: Sendable, Equatable {
         said = ""
     }
 
+    /// Nobody has answered for a while. Only where nothing else is shown.
+    public mutating func isSlow(_ assistant: String) {
+        if mode == .working { line = "\(assistant) is slow right now" }
+    }
+
     public mutating func isAsking(_ isAsking: Bool) {
         (mode, line) = (.working, isAsking ? "Waiting for you" : "")
     }

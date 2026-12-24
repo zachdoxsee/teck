@@ -73,7 +73,7 @@ public enum StartCheck {
     /// What the user has to do first. Nil if nothing.
     public static func problem(hasKey: Bool, missingAccess: [String]) -> String? {
         var problems: [String] = []
-        if !hasKey { problems.append("There is no Gemini key yet.") }
+        if !hasKey { problems.append("There is no AI key yet.") }
         if !missingAccess.isEmpty { problems.append("Tecc is missing access: \(missingAccess.joined(separator: ", ")).") }
         guard !problems.isEmpty else { return nil }
         return problems.joined(separator: " ") + " Quit, open Tecc without --measure and see to it there. Nothing was recorded."

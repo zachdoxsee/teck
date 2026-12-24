@@ -33,6 +33,7 @@ extension ComputerStep {
     /// Reads what the model asked for. Nothing is guessed: a step with anything
     /// missing or out of range goes back to the model.
     public init(_ call: ModelCall) throws(UnreadableStep) {
+        if let problem = call.problem { throw UnreadableStep(message: problem) }
         guard let arguments = StepArguments(call.arguments) else {
             throw UnreadableStep(message: "The arguments have to be a JSON object.")
         }

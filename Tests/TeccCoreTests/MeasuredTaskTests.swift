@@ -87,9 +87,9 @@ struct StartCheckTests {
     @Test func whatIsMissingIsNamed() {
         #expect(StartCheck.problem(hasKey: true, missingAccess: []) == nil)
         let key = StartCheck.problem(hasKey: false, missingAccess: [])
-        #expect(key?.contains("no Gemini key") == true)
+        #expect(key?.contains("no AI key") == true)
         let both = StartCheck.problem(hasKey: false, missingAccess: ["Accessibility", "Screen Recording"])
-        #expect(both?.contains("no Gemini key") == true)
+        #expect(both?.contains("no AI key") == true)
         #expect(both?.contains("Accessibility, Screen Recording") == true)
     }
 

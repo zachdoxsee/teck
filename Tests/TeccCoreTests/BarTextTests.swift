@@ -3,6 +3,20 @@ import Testing
 @testable import TeccCore
 
 struct BarTextTests {
+    @Test func aSlowAIIsNamedOnlyWhileTeccWorks() {
+        var text = BarText()
+        text.isSlow("Claude")
+        #expect(text.line.isEmpty)
+        text.apply(.started)
+        text.isSlow("Claude")
+        #expect(text.line == "Claude is slow right now")
+        text.willAct("Click “OK”")
+        #expect(text.line == "Click “OK”")
+        text.gaveWay(isPaused: true)
+        text.isSlow("Claude")
+        #expect(text.line.isEmpty)
+    }
+
     @Test func itFollowsTheRequest() {
         var text = BarText()
         text.prepare()

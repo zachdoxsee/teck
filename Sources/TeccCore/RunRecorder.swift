@@ -166,6 +166,7 @@ public final class RunRecorder: Sendable {
             state.usage.input += usage.input
             state.usage.cached += usage.cached
             state.usage.output += usage.output
+            state.usage.written += usage.written
         }
     }
 

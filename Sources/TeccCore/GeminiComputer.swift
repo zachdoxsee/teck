@@ -10,9 +10,6 @@ import Foundation
 public actor GeminiComputer: ComputerModel, CustomReflectable {
     public enum Thinking: String, CaseIterable, Sendable { case low, medium, high }
 
-    /// Sends a request, and returns the body and status of the answer.
-    typealias HTTP = @Sendable (URLRequest) async throws -> (Data, Int)
-
     /// One step of the history, as JSON.
     private struct Entry {
         var step: [String: Any]
@@ -23,11 +20,7 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
     /// Google's pages use both v1 and v1beta.
     private static let version = "v1beta"
     private static let url = URL(string: "https://generativelanguage.googleapis.com/\(version)/interactions")!
-    private static let timeLimit = Duration.seconds(60)
-    /// Before the second and the third try.
-    private static let pauses: [Duration] = [.milliseconds(500), .milliseconds(1500)]
     private static let mostPictures = 3
-    private static let longestReason = 200
     /// More than any answer can use, so that sums never overflow.
     private static let mostTokens = 1_000_000_000
 
@@ -37,8 +30,7 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
     private let apiKey: String
     private let model: ComputerModelChoice
     private let thinking: Thinking
-    private let clock: any Clock<Duration>
-    private let http: HTTP
+    private let requests: ModelRequests
 
     private var history: [Entry] = []
     /// The calls of the latest turn, which have no result yet.
@@ -47,23 +39,19 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
     private var isClosed = false
 
     public init(apiKey: String, model: ComputerModelChoice = .carbon, thinking: Thinking = .low) {
-        // Ephemeral: no picture or answer is written to disk.
-        let session = URLSession(configuration: .ephemeral)
-        self.init(apiKey: apiKey, model: model, thinking: thinking, clock: ContinuousClock()) { request in
-            let (data, response) = try await session.data(for: request, delegate: NoRedirect())
-            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
-        }
+        self.init(
+            apiKey: apiKey, model: model, thinking: thinking, clock: ContinuousClock(),
+            http: ModelRequests.overTheInternet())
     }
 
     init(
         apiKey: String, model: ComputerModelChoice = .carbon, thinking: Thinking = .low,
-        clock: any Clock<Duration>, http: @escaping HTTP
+        clock: any Clock<Duration>, http: @escaping ModelHTTP
     ) {
         self.apiKey = apiKey
         self.model = model
         self.thinking = thinking
-        self.clock = clock
-        self.http = http
+        requests = ModelRequests(clock: clock, http: http)
     }
 
     public func begin(_ request: String, picture: ModelPicture) async throws -> ModelTurn {
@@ -121,7 +109,7 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
         ])
 
         // In a task of its own, so that `close()` can end it too.
-        let sending = Task { [request] in try await send(request) }
+        let sending = Task { [request, requests] in try await requests.send(request) }
         running = sending
         defer { running = nil }
         let answer: (data: Data, status: Int)
@@ -140,38 +128,6 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
         return turn
     }
 
-    /// Trying again is safe here: no step has been done yet.
-    private nonisolated func send(_ request: URLRequest) async throws -> (Data, Int) {
-        for pause in Self.pauses {
-            do {
-                let answer = try await sendOnce(request)
-                guard answer.1 == 429 || answer.1 >= 500 else { return answer }
-            } catch ComputerModelError.noConnection {}
-            try await clock.sleep(for: pause)
-        }
-        return try await sendOnce(request)
-    }
-
-    private nonisolated func sendOnce(_ request: URLRequest) async throws -> (Data, Int) {
-        try Task.checkCancellation()
-        return try await withThrowingTaskGroup(of: (Data, Int).self) { group in
-            defer { group.cancelAll() }
-            group.addTask { [http] in
-                do {
-                    return try await http(request)
-                } catch {
-                    try Task.checkCancellation()
-                    throw (error as? URLError)?.code == .timedOut ? ComputerModelError.timedOut : .noConnection
-                }
-            }
-            group.addTask { [clock] in
-                try await clock.sleep(for: Self.timeLimit)
-                throw ComputerModelError.timedOut
-            }
-            return try await group.next()!
-        }
-    }
-
     private func failure(_ status: Int, _ body: Data) -> ComputerModelError {
         let text = String(decoding: body, as: UTF8.self).lowercased()
         switch status {
@@ -186,13 +142,7 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
         // A wrong key is also answered with 400.
         if text.contains("api_key_invalid") || text.contains("api key not valid") { return .keyRefused }
         let error = Self.object(body)?["error"] as? [String: Any]
-        return .refused(clean(error?["message"] as? String ?? ""))
-    }
-
-    /// One short line without the key, for text that others wrote.
-    private func clean(_ text: String) -> String {
-        // The key goes first: cutting the text could leave half of it.
-        ApprovalText.cleaned(text.replacingOccurrences(of: apiKey, with: "[key]"), limit: Self.longestReason) ?? ""
+        return .refused(ModelRequests.clean(error?["message"] as? String ?? "", key: apiKey))
     }
 
     // MARK: - Reading the answer
@@ -343,12 +293,4 @@ extension GeminiComputer {
             ],
         ]
     }
-}
-
-/// The key travels in a header, which must not follow to another address.
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? { nil }
 }

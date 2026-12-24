@@ -282,7 +282,7 @@ struct RunRecorderTests {
     @Test func aSessionBeginsWhenTheModelHasAnswered() async throws {
         let picture = ModelPicture(jpeg: Data())
         recorder.begin()
-        recorder.apply(.failed("There is no Gemini key yet."))
+        recorder.apply(.failed("There is no AI key yet."))
         #expect(!recorder.hasSession)
         _ = try? await ObservedModel(FakeModel(fails: true), recorder: recorder).begin("a", picture: picture)
         #expect(!recorder.hasSession)
@@ -341,7 +341,7 @@ struct RunRecorderTests {
             #expect(finish().end == end)
         }
         recorder.begin()
-        recorder.apply(.failed("There is no Gemini key yet."))
+        recorder.apply(.failed("There is no AI key yet."))
         #expect(finish().end == .couldNotStart)
     }
 

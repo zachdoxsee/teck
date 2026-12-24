@@ -14,11 +14,14 @@ public struct ModelUsage: Sendable, Equatable {
     public var cached: Int
     /// Includes thinking.
     public var output: Int
+    /// The part of the input that the service kept for later, which can cost more.
+    public var written: Int
 
-    public init(input: Int = 0, cached: Int = 0, output: Int = 0) {
+    public init(input: Int = 0, cached: Int = 0, output: Int = 0, written: Int = 0) {
         self.input = input
         self.cached = cached
         self.output = output
+        self.written = written
     }
 }
 
@@ -30,12 +33,17 @@ public struct ModelCall: Sendable, Equatable {
     /// Why the service wants the user to confirm this step first, on one line.
     /// Nil when it does not.
     public let confirm: String?
+    /// Why it cannot be done, in words for the model. Nil when it can be tried.
+    public let problem: String?
 
-    public init(id: String, name: String, arguments: Data = Data("{}".utf8), confirm: String? = nil) {
+    public init(
+        id: String, name: String, arguments: Data = Data("{}".utf8), confirm: String? = nil, problem: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.arguments = arguments
         self.confirm = confirm
+        self.problem = problem
     }
 }
 
@@ -105,29 +113,52 @@ public enum ComputerModelError: Error, Equatable, LocalizedError {
         switch self {
         case .closed: "The model connection was closed."
         case .outOfTurn: "The model cannot take this now."
-        case .keyRefused: "Google did not accept the key. Check the key in Tecc."
-        case .limitReached: "The Google account has no credit left or has reached its limit."
+        case .keyRefused: "The AI service did not accept the key. Check the key in Tecc."
+        case .limitReached: "The account of your AI key has no credit left or has reached its limit."
         case .modelNotAvailable: "This model is not available for your key."
-        case .noConnection: "There is no connection to Google. Check your internet connection."
+        case .noConnection: "There is no connection to the AI service. Check your internet connection."
         case .timedOut: "The model did not answer within a minute."
-        case .serviceFailed: "Google's service is not working right now. Try again later."
+        case .serviceFailed: "The AI service is not working right now. Try again later."
         case .unreadableAnswer: "The model's answer could not be read."
-        case .refused(let reason) where reason.isEmpty: "Google did not accept the request."
+        case .refused(let reason) where reason.isEmpty: "The AI service did not accept the request."
         case .refused(let reason):
-            "Google did not accept the request: \(reason)" + (reason.hasSuffix(".") ? "" : ".")
+            "The AI service did not accept the request: \(reason)" + (reason.hasSuffix(".") ? "" : ".")
         case .notFinished: "The model stopped before its answer was finished."
         }
     }
 }
 
-/// The models to choose from, by Google's own names.
+/// Whose model it is. Each has a key of its own.
+public enum ModelProvider: String, CaseIterable, Sendable {
+    case anthropic, google
+
+    public var company: String {
+        switch self {
+        case .anthropic: "Anthropic"
+        case .google: "Google"
+        }
+    }
+
+    /// What people call its models.
+    public var assistant: String {
+        switch self {
+        case .anthropic: "Claude"
+        case .google: "Gemini"
+        }
+    }
+}
+
+/// The models to choose from, by the services' own names.
 public enum ComputerModelChoice: String, CaseIterable, Sendable {
+    case opus = "claude-opus-5-6"
+    case sonnet = "claude-sonnet-5-6"
+    case haiku = "claude-haiku-5-5"
     case carbon = "gemini-4-carbon"
     case helium = "gemini-helium"
 
     /// A name after `--model` counts before the saved one.
     public static func chosen(arguments: [String], saved: String?) -> Self {
-        named(in: arguments).flatMap(Self.init) ?? saved.flatMap(Self.init) ?? .carbon
+        named(in: arguments).flatMap(Self.init) ?? saved.flatMap(Self.init) ?? .opus
     }
 
     /// What comes after `--model`, whether or not there is such a model. Nil without it.
@@ -136,19 +167,52 @@ public enum ComputerModelChoice: String, CaseIterable, Sendable {
         return arguments.dropFirst(index + 1).first ?? ""
     }
 
-    /// Dollars per million tokens on the paid tier, from
-    /// https://aistudio.google.com/docs/pricing in December 2026.
-    public var prices: (input: Double, cached: Double, output: Double) {
+    public var provider: ModelProvider {
         switch self {
-        case .carbon: (4, 0.20, 20)
-        case .helium: (1.50, 0.075, 7.50)
+        case .opus, .sonnet, .haiku: .anthropic
+        case .carbon, .helium: .google
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .opus: "Claude Opus 5.6"
+        case .sonnet: "Claude Sonnet 5.6"
+        case .haiku: "Claude Haiku 5.5"
+        case .carbon: "Gemini 4 Carbon"
+        case .helium: "Gemini Helium"
+        }
+    }
+
+    /// The model that works the Mac, by whichever service it is.
+    public func computer(key: String) -> any ComputerModel {
+        switch provider {
+        case .anthropic: ClaudeComputer(apiKey: key, model: self)
+        case .google: GeminiComputer(apiKey: key, model: self)
+        }
+    }
+
+    /// Dollars per million tokens in December 2026, for the paid tier from
+    /// https://aistudio.google.com/docs/pricing and from
+    /// https://platform.claude.com/docs/en/about-claude/pricing. `written` is
+    /// for input kept for five minutes. Haiku costs five times as much for a
+    /// request of more than 100,000 tokens, which is not counted here.
+    public var prices: (input: Double, cached: Double, output: Double, written: Double) {
+        switch self {
+        case .opus: (4, 0.20, 20, 5)
+        case .sonnet: (2, 0.10, 10, 2.50)
+        case .haiku: (0.10, 0.01, 0.50, 0.125)
+        case .carbon: (4, 0.20, 20, 4)
+        case .helium: (1.50, 0.075, 7.50, 1.50)
         }
     }
 
     /// In dollars.
     public func cost(of usage: ModelUsage) -> Double {
         let cached = min(usage.cached, usage.input)
-        let total = Double(usage.input - cached) * prices.input + Double(cached) * prices.cached
+        let written = min(usage.written, usage.input - cached)
+        let total = Double(usage.input - cached - written) * prices.input + Double(cached) * prices.cached
+            + Double(written) * prices.written
             + Double(usage.output) * prices.output
         return total / 1_000_000
     }

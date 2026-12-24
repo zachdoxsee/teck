@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         onPress: { [unowned self] in assistant.voice.press(at: $0) },
         onRelease: { [unowned self] in assistant.voice.release(at: $0) }
     )
-    private lazy var setupView = SetupView(store: LoginKeychain(), speech: assistant.voice.speech)
+    private lazy var setupView = SetupView(store: { LoginKeychain(provider: $0) }, speech: assistant.voice.speech)
     private var window: NSWindow?
     /// Only when Option-Space cannot be used.
     private var statusItem: NSStatusItem?
@@ -77,7 +77,7 @@ final class SetupView: NSStackView {
     private let speechView: SpeechModelView
     private lazy var request = NSButton(title: "Request Access", target: self, action: #selector(requestAccess))
 
-    init(store: any KeyStore, speech: SpeechModel) {
+    init(store: @escaping (ModelProvider) -> any KeyStore, speech: SpeechModel) {
         speechView = SpeechModelView(speech: speech)
         keyView = KeyView(store: store)
         super.init(frame: .zero)

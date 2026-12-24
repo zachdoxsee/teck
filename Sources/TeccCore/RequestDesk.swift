@@ -115,7 +115,7 @@ public final class RequestDesk {
         let stream: AsyncStream<Progress>
         do {
             guard let key = try await parts.key(), !key.isEmpty else {
-                throw Missing(errorDescription: "There is no Gemini key yet. Paste one in the Tecc window.")
+                throw Missing(errorDescription: "There is no AI key yet. Paste one in the Tecc window.")
             }
             if wasStopped { return }
             let missing = parts.missingAccess()

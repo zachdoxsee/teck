@@ -119,7 +119,7 @@ final class Measure: NSObject, NSApplicationDelegate {
         guard record == nil, file.measurement.openQuestion == nil, let request = view.request else { return }
         // Does not read the key itself.
         if let problem = StartCheck.problem(
-            hasKey: LoginKeychain().hasKey(), missingAccess: Permissions.current().missingToStart
+            hasKey: LoginKeychain(provider: ComputerModelChoice.inUse.provider).hasKey(), missingAccess: Permissions.current().missingToStart
         ) {
             view.say(problem)
             return
@@ -332,7 +332,7 @@ private final class MeasureView: NSStackView, NSTextFieldDelegate {
     private let requestText = NSTextField(wrappingLabelWithString: "")
     private let address = NSTextField(string: "")
     private let addressNote = NSTextField(wrappingLabelWithString: "Your address becomes part of the request and so goes to "
-        + "Google. Tecc does not save it. Before you press Allow, check that nobody else is a recipient.")
+        + "\(ComputerModelChoice.inUse.provider.company). Tecc does not save it. Before you press Allow, check that nobody else is a recipient.")
     private let plansStop = NSButton(checkboxWithTitle: "I will press Esc during this run, to test the stop", target: nil, action: nil)
     private lazy var startButton = NSButton(title: "Start", target: self, action: #selector(startClicked))
     private let news = NSTextField(wrappingLabelWithString: "")
@@ -345,7 +345,8 @@ private final class MeasureView: NSStackView, NSTextFieldDelegate {
 
     init() {
         super.init(frame: .zero)
-        let sharing = NSTextField(wrappingLabelWithString: "While a task runs, images of the display you are working on go to Google.")
+        let sharing = NSTextField(wrappingLabelWithString: "While a task runs, images of the display you are "
+            + "working on go to \(ComputerModelChoice.inUse.provider.company).")
         line.boxType = .separator
         let views = [
             picker, setup, requestText, address, addressNote, plansStop, sharing, startButton, news,

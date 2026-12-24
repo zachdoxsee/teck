@@ -6,8 +6,10 @@ import TeccCore
 @MainActor
 final class Assistant {
     struct Setup {
-        var key: @Sendable () throws -> String? = { try LoginKeychain().read() }
-        var makeModel: @Sendable (_ key: String) -> any ComputerModel = { GeminiComputer(apiKey: $0, model: .inUse) }
+        var key: @Sendable () throws -> String? = {
+            try LoginKeychain(provider: ComputerModelChoice.inUse.provider).read()
+        }
+        var makeModel: @Sendable (_ key: String) -> any ComputerModel = { ComputerModelChoice.inUse.computer(key: $0) }
         /// Only for the self-test, whose targets are Tecc's own windows.
         var worksOnTecc = false
         /// Only for the measurement. It watches and changes nothing.
@@ -16,7 +18,7 @@ final class Assistant {
 
     let bar = Bar()
     private(set) var voice: Voice!
-    /// Says the answers of the latest request.
+    /// Says the answers of the latest request. Without it, the Mac does.
     private var speaker: GeminiVoice?
     let latch: StopLatch
     /// The latest news of the latest request.
@@ -108,7 +110,7 @@ final class Assistant {
             setup.recorder?.apply(progress)
             show { $0.apply(progress) }
             // The only thing that Tecc ever says: the user asked for it.
-            if case .answers(let text) = progress, let speaker, !latch.isStopped { voice.say(text, with: speaker) }
+            if case .answers(let text) = progress, setup.recorder == nil, !latch.isStopped { voice.say(text, with: speaker) }
         }
         voice = Voice(
             bar: bar, open: { [unowned self] in open() }, stop: { [unowned self] in desk.stop(.button) },
@@ -227,7 +229,8 @@ final class Assistant {
     private func run(_ request: String, key: String) async -> AsyncStream<TeccCore.Progress> {
         let recorder = setup.recorder
         // A measurement is silent.
-        speaker = recorder == nil ? GeminiVoice(apiKey: key) : nil
+        let provider = ComputerModelChoice.inUse.provider
+        speaker = provider == .google ? GeminiVoice(apiKey: key) : nil
         // Behind every check, so that it counts what really goes out.
         let observed: any MacControl = if let recorder { ObservedControl(control, recorder: recorder) } else { control }
         let guarded = GuardedControl(observed, latch: latch, takeover: takeover, obstacle: { [weak self] in
@@ -240,7 +243,9 @@ final class Assistant {
         let apps = AppControl(excluded: ExcludedApps(excluded), latch: latch, recorder: recorder) { [weak self] in
             await self?.mayAct() == true
         }
-        let model = setup.makeModel(key)
+        let model = WatchedModel(setup.makeModel(key)) { [weak self] in
+            await self?.show { $0.isSlow(provider.assistant) }
+        }
         let observedModel: any ComputerModel = if let recorder { ObservedModel(model, recorder: recorder) } else { model }
         let runner = TaskRunner(
             model: observedModel, gate: gate, latch: latch, takeover: takeover, screen: feed,
