@@ -58,6 +58,7 @@ final class GlassPanel {
     /// The glass inside the panel, from its top left corner. Empty when there is none.
     private let shape: () -> CGRect
     private var monitors: [Any] = []
+    var onHover: (Bool) -> Void = { _ in }
 
     init(content: NSView, shape: @escaping () -> CGRect) {
         panel = QuietPanel(content: content)
@@ -101,8 +102,14 @@ final class GlassPanel {
 
     func followMouse() {
         let isOnGlass = panel.isVisible && frame.contains(NSEvent.mouseLocation)
-        if panel.ignoresMouseEvents == isOnGlass { panel.ignoresMouseEvents = !isOnGlass }
+        guard panel.ignoresMouseEvents == isOnGlass else { return }
+        panel.ignoresMouseEvents = !isOnGlass
+        onHover(isOnGlass)
     }
+
+    /// Until the mouse moves again. Otherwise a click by Tecc next to the glass
+    /// could end in the panel's empty room.
+    func letClicksThrough() { panel.ignoresMouseEvents = true }
 }
 
 /// SwiftUI in a panel that is not in front: the first click counts.
@@ -138,10 +145,23 @@ enum Screens {
     }
 
     /// The part of the front window's display where the bar can go.
-    @MainActor static var frontArea: CGRect? {
+    @MainActor static var frontArea: CGRect? { frontScreen?.visibleFrame }
+
+    @MainActor static var frontScreen: NSScreen? {
         let display = ScreenGeometry.display(showing: frontWindow(), in: displays())
         let key = NSDeviceDescriptionKey("NSScreenNumber")
         let screen = NSScreen.screens.first { $0.deviceDescription[key] as? UInt32 == display?.id }
-        return (screen ?? NSScreen.screens.first)?.visibleFrame
+        return screen ?? NSScreen.screens.first
+    }
+}
+
+extension NSScreen {
+    /// The black around the camera, in AppKit's coordinates. Nil without one.
+    var notch: CGRect? {
+        guard safeAreaInsets.top > 0, let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea,
+              right.minX > left.maxX else { return nil }
+        return CGRect(
+            x: left.maxX, y: frame.maxY - safeAreaInsets.top, width: right.minX - left.maxX, height: safeAreaInsets.top
+        )
     }
 }

@@ -10,13 +10,33 @@ final class BarModel {
     /// From 0 to 1, while listening.
     var loudness = 0.0
     var isSharing = false
-    var isShown = false
-    /// Where the capsule is inside its panel, with y downwards.
+    var place = Place.nowhere
+    /// Where the glass and the island are inside their panels, with y downwards.
     var shape = CGRect.zero
+    var islandShape = CGRect.zero
+    /// The size of the black around the camera.
+    var notch = CGSize.zero
+    var isUnderMouse = false
+    /// Out of the way of a click for a moment.
+    var isTucked = false
     @ObservationIgnored var onSend: (String) -> Void = { _ in }
     @ObservationIgnored var onStop: () -> Void = {}
     @ObservationIgnored var onContinue: () -> Void = {}
     @ObservationIgnored var onClose: () -> Void = {}
+
+    enum Place { case nowhere, bar, island }
+
+    /// The text, or what the phase alone says.
+    var words: String {
+        guard text.isEmpty else { return text }
+        return switch phase {
+        case .listening: "Listening"
+        case .working: "Working"
+        case .givingWay, .paused: "Paused"
+        case .done: "Done"
+        case .asking, .answer, .problem: ""
+        }
+    }
 }
 
 enum Look {
@@ -82,7 +102,7 @@ struct BarView: View {
     var body: some View {
         VStack {
             Spacer(minLength: 0)
-            if model.isShown {
+            if model.place == .bar {
                 capsule
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.shape = $0 }
                     .transition(reduceMotion ? .opacity : AnyTransition(.blurReplace).combined(with: .scale(scale: 0.92)).combined(with: .offset(y: 14)))
@@ -91,7 +111,7 @@ struct BarView: View {
         .padding(Look.margin)
         .frame(width: 560 + 2 * Look.margin, height: 150 + 2 * Look.margin)
         .animation(reduceMotion ? Look.quick : Look.spring, value: model.phase)
-        .animation(reduceMotion ? Look.quick : Look.spring, value: model.isShown)
+        .animation(reduceMotion ? Look.quick : Look.spring, value: model.place)
         .animation(Look.quick, value: model.text)
         .onChange(of: model.phase, initial: true) { isTyping = model.phase == .asking }
     }
@@ -140,7 +160,7 @@ struct BarView: View {
                 .padding(.vertical, 4)
                 .transition(.blurReplace)
         default:
-            Text(verbatim: model.text.isEmpty ? fallback : model.text)
+            Text(verbatim: model.words)
                 .font(.system(size: 14, weight: .medium))
                 .lineLimit(1)
                 // The newest words count while listening.
@@ -149,16 +169,6 @@ struct BarView: View {
                 .contentTransition(.interpolate)
                 .frame(maxWidth: 380, alignment: .leading)
                 .transition(.blurReplace)
-        }
-    }
-
-    private var fallback: String {
-        switch model.phase {
-        case .listening: "Listening"
-        case .working: "Working"
-        case .givingWay, .paused: "Paused"
-        case .done: "Done"
-        default: ""
         }
     }
 
@@ -183,7 +193,7 @@ struct BarView: View {
     }
 }
 
-private struct RoundButton: View {
+struct RoundButton: View {
     let symbol, name: String
     let action: () -> Void
     @State private var isOver = false
@@ -209,17 +219,20 @@ private struct RoundButton: View {
 }
 
 /// The small light that shows what Tecc is doing, in the pointer's colour.
-private struct Orb: View {
+struct Orb: View {
     let phase: BarText.Mode
     let loudness: Double
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var mark: Color { scheme == .dark ? Color(red: 0.76, green: 0.63, blue: 1) : Look.mark }
 
     var body: some View {
         ZStack {
             switch phase {
             case .listening: Wave(loudness: loudness).transition(.blurReplace)
             case .done:
-                Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Look.mark)
+                Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(mark)
                     .transition(.blurReplace)
             case .problem:
                 Image(systemName: "exclamationmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.orange)

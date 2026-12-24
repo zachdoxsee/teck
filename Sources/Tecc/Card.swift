@@ -160,16 +160,17 @@ final class Card: ApprovalCard {
         }, onCancel: { pressed in
             if counts(pressed, nil) { answer(false) }
         }))
-        let size = view.fittingSize
+        let room = view.fittingSize
         let glass = GlassPanel(content: view) {
-            CGRect(origin: .zero, size: size).insetBy(dx: Look.margin, dy: Look.margin)
+            CGRect(origin: .zero, size: room).insetBy(dx: Look.margin, dy: Look.margin)
         }
         guard let area = Screens.frontArea else { return false }
-        // Above the bar if there is room, and never over its Stop button.
-        let above = CGPoint(x: bar.frame.midX - glass.frame.width / 2, y: bar.frame.maxY + 14)
-        let fits = area.contains(CGRect(origin: above, size: glass.frame.size))
+        // Next to the bar if there is room, and never over its Stop button.
+        let size = glass.frame.size, x = bar.frame.midX - size.width / 2
+        let near = [bar.frame.maxY + 14, bar.frame.minY - 14 - size.height].map { CGPoint(x: x, y: $0) }
+            .first { area.contains(CGRect(origin: $0, size: size)) }
         glass.place(BarPlacement.origin(
-            for: glass.frame.size, in: area, current: bar.isVisible && fits ? above : nil,
+            for: size, in: area, current: bar.isVisible ? near : nil,
             avoiding: bar.isVisible ? bar.frame : nil
         ))
         glass.panel.orderFrontRegardless()
