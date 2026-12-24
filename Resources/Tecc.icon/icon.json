@@ -1,17 +1,18 @@
 {
   "fill" : {
-    "linear-gradient" : [ "srgb:0.20000,0.11000,0.40000,1.00000", "srgb:0.05000,0.03000,0.12000,1.00000" ]
+    "solid" : "srgb:0.08000,0.08000,0.09000,1.00000"
   },
   "groups" : [
     {
-      "layers" : [ { "image-name" : "orb.svg", "name" : "orb" } ],
-      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
-      "translucency" : { "enabled" : false, "value" : 0.5 }
-    },
-    {
-      "layers" : [ { "image-name" : "ring.svg", "name" : "ring", "opacity" : 0.55 } ],
+      "layers" : [
+        {
+          "image-name" : "mark.svg",
+          "name" : "mark",
+          "position" : { "scale" : 0.65, "translation-in-points" : [ 0, 0 ] }
+        }
+      ],
       "shadow" : { "kind" : "neutral", "opacity" : 0.3 },
-      "translucency" : { "enabled" : true, "value" : 0.5 }
+      "translucency" : { "enabled" : false, "value" : 0.5 }
     }
   ],
   "supported-platforms" : { "squares" : [ "macOS" ] }
