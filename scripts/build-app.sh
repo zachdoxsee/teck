@@ -87,6 +87,3 @@ else
     codesign --force -s - "$app"
     echo "Built $app, signed ad hoc: macOS may ask for access again"
 fi
-
-# After signing, which refuses an app with an icon like this.
-swift "$root/scripts/set-icon.swift" "$root/Resources/Tecc.icon/Assets/mark.svg" "$app"
