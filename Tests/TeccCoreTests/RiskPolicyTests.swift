@@ -73,7 +73,8 @@ private let password = control("Password", role: "textbox", protected: true, foc
     "Send", "Post", "Publish", "Buy", "Buy now", "Purchase", "Place order", "Place your order", "Order now", "Complete order",
     "Pay", "Transfer", "Submit", "Confirm", "Delete", "Remove", "Erase", "Empty Trash", "Move to Trash", "Replace",
     "Overwrite", "Subscribe", "Book now", "Donate", "send", "SEND", "Send…", "Buy  Now", "Move and Replace",
-    "Delete all of the selected messages",
+    "Delete all of the selected messages", "Clear History", "Clear History…", "Don't Save", "Don’t Save", "Move to Bin",
+    "Renew and pay", "Newsletter: subscribe",
 ])
 func aButtonWithARiskyNameAsks(name: String) {
     for role in ["button", "menu_item", "menu_button", "checkbox", "switch"] { #expect(asks(control(name, role: role))) }
@@ -82,6 +83,8 @@ func aButtonWithARiskyNameAsks(name: String) {
 @Test(arguments: [
     "Continue", "Next", "Sign in", "Log in", "OK", "Save", "Done", "Search", "Bold", "Checkout", "Check out", "Add to cart",
     "Sender details", "Postpone", "Payee", "Deleted items", "Buyer", "Order history", "Trash", "Unsubscribe",
+    "Reply", "Reply all", "New post", "New Transfer…", "Don't Delete", "Don’t send", "Find and Replace…", "Find a post",
+    "Clear", "History", "Comments", "Add a comment",
 ])
 func aButtonWithAnotherNameIsAllowed(name: String) {
     for role in ["button", "menu_item", "link", "row"] { #expect(!asks(control(name, role: role))) }
@@ -93,6 +96,10 @@ func aButtonWithAnotherNameIsAllowed(name: String) {
     ("text", "Delete", true), ("cell", "Send now", true), ("row", "Buy some milk", false), ("text", "Place your order", false),
     ("heading", "Delete account", true), ("heading", "How to delete an account", false), ("image", "Send", true),
     ("radio_button", "How to delete an account", false),  // A tab of a browser.
+    // Words end at every sign, as when they are compared with the risky ones.
+    ("cell", "how-to-delete-account.pdf", false), ("row", "post-launch-feedback", false), ("text", "how_to_delete_it", false),
+    ("link", "post-launch-feedback-2027", false), ("link", "example.com/how-to-remove-stains", false),
+    ("cell", "delete-me", true), ("link", "Buy-it-now", true), ("link", "New post", false), ("link", "Don't Save", true),
     ("textbox", "Send", false), ("textarea", "Reply or post", false), ("combobox", "Delete after", false),
     ("group", "Delete", false), ("window", "Delete", false), ("toolbar", "Delete", false),
 ])
@@ -103,6 +110,16 @@ func onlyShortNamesOfOtherControlsAsk(role: String, name: String, expected: Bool
 @Test func anAreaThatCanBePressedCountsLikeALink() {
     #expect(asks(control("Place your order", role: "group", actions: ["press"])))
     #expect(!asks(control("How to delete an account", role: "group", actions: ["press"])))
+}
+
+@Test func aCommentButtonAsksOnWebsitesOnly() {
+    let chrome = Place(bundleID: "com.google.Chrome", app: "Chrome"), word = Place(bundleID: "com.microsoft.Word", app: "Word")
+    #expect(asks(control("Comment")) && asks(control("comment"), in: chrome))
+    #expect(!asks(control("Comment"), in: word) && !asks(control("Comment", role: "link")) && !asks(control("Comment (3)")))
+    #expect(!asks(control("Comment", role: "text")))
+    let blank = control("", bounds: around), text = control("Comment", ref: "2", role: "text", bounds: close)
+    #expect(isAsk(judge(.click(point), in: safari, controls: [blank, text])))
+    #expect(isAsk(judge(.key(["space"]), in: safari, controls: [control("Comment", focused: true)])))
 }
 
 @Test(arguments: ["Se\u{AD}nd", "Pay\u{FE0F}", "De\u{200D}lete", "Send\u{200B}now",
@@ -157,6 +174,22 @@ func pressingAnythingInsideASendButtonAsks(inner: (role: String, name: String)) 
         == .ask(reason: "This presses “Delete all of the selected messages” in Notes."))
     #expect(isAsk(judge(.press(ref: "1"), controls: [blank, text])))
     #expect(judge(.press(ref: "1"), target: control("Bold", bounds: around), controls: [text]) == .allow)
+}
+
+/// But not that of a button in it, which another click presses.
+@Test(arguments: ["link", "group"])
+func theTextInALinkOrAreaWithoutANameCounts(role: String) {
+    let blank = control("", role: role, bounds: around, actions: ["press"])
+    let far = CGRect(x: 50, y: 50, width: 30, height: 9)
+    func asks(_ inner: Control...) -> Bool {
+        let click = judge(.click(point), in: safari, controls: [blank] + inner)
+        #expect(judge(.press(ref: "1"), in: safari, target: blank, controls: [blank] + inner) == click)
+        return isAsk(click)
+    }
+    #expect(asks(control("Place your order", ref: "2", role: "text", bounds: far)))
+    #expect(asks(control("Delete", ref: "2", role: "image", bounds: far)))
+    #expect(!asks(control("How to delete an account", ref: "2", role: "text", bounds: far)))
+    #expect(!asks(control("Delete", ref: "2", bounds: far), control("Delete", ref: "3", role: "text", bounds: far)))
 }
 
 @Test func whatIsAroundAButtonDoesNotCount() {
@@ -236,6 +269,19 @@ func aButtonWithoutANameAsksWhereItCouldSendOrBuy(place: Place, name: String) {
     #expect(isAsk(judge(.key(["space"]), in: place, controls: [control(name, focused: true)])))
 }
 
+/// An icon's name is often that of its file.
+@Test(arguments: ["Arrow Up", "paperplane"])
+func anImageDoesNotNameAButton(name: String) {
+    let button = control("", bounds: around), image = control(name, ref: "2", role: "image", bounds: close)
+    for place in [mail, messages, slack, checkout] {
+        for target in [button, image, nil] {
+            #expect(isAsk(judge(.click(point), in: place, target: target, controls: [button, image])))
+        }
+        #expect(judge(.click(point), in: place, controls: [control("Bold", bounds: around), image]) == .allow)
+    }
+    #expect(judge(.click(point), in: safari, controls: [button, image]) == .allow)
+}
+
 @Test func otherClicksOnSomethingWithoutANameAreAllowed() {
     for place in [notes, safari, finder] { #expect(!asks(control(""), in: place)) }
     for place in [mail, slack, checkout] {
@@ -254,11 +300,12 @@ func aButtonWithoutANameAsksWhereItCouldSendOrBuy(place: Place, name: String) {
     "Privacy & Security", "Camera", "Microphone", "Screen & System Audio Recording", "Full Disk Access", "Accessibility",
     "Automation", "Input Monitoring", "Files & Folders", "Location Services", "Sharing", "Users & Groups",
     "Touch ID & Password", "Lock Screen", "Login Items & Extensions", "Firewall", "FileVault", "VPN", "Device Management",
-    "Wallet & Apple Pay",
+    "Wallet & Apple Pay", "Media & Apple Music", "Motion & Fitness", "HomeKit", "Analytics & Improvements", "Apple Advertising",
+    "Sensitive Content Warning",
 ])
 func changingASecurityPaneAsks(pane: String) {
     let place = settings(pane)
-    for role in ["button", "switch", "checkbox", "combobox", "radio_button"] { #expect(asks(control("Tecc", role: role), in: place)) }
+    for role in ["button", "switch", "checkbox", "combobox", "radio_button", "menu_item"] { #expect(asks(control("Tecc", role: role), in: place)) }
     #expect(asks(control(""), in: place))
     for action in [MacAction.key(["space"]), .key(["return"]), .type(" ")] {
         #expect(isAsk(judge(action, in: place, controls: [control("Tecc", role: "checkbox", focused: true)])))
@@ -266,7 +313,7 @@ func changingASecurityPaneAsks(pane: String) {
     }
 }
 
-@Test(arguments: ["Wi-Fi", "Appearance", "Wallpaper", "Sound", "Displays", "General", ""])
+@Test(arguments: ["Wi-Fi", "Appearance", "Wallpaper", "Sound", "Displays", "General", "Bluetooth", "Focus", ""])
 func changingAnotherPaneIsAllowed(pane: String) {
     let place = settings(pane)
     for role in ["button", "switch", "checkbox", "combobox"] { #expect(!asks(control("Dark", role: role), in: place)) }
@@ -275,7 +322,9 @@ func changingAnotherPaneIsAllowed(pane: String) {
 
 @Test func lookingAroundASecurityPaneIsAllowed() {
     let place = settings("Privacy & Security")
-    for item in [control("Camera", role: "row"), control("Camera"), control("Back"), control("Search", role: "textbox")] {
+    for item in [control("Camera", role: "row"), control("Camera"), control("Bluetooth"), control("Focus"), control("HomeKit"),
+                 control("Back"), control("Search", role: "textbox")]
+        + ["Apple", "System Settings", "Edit", "View", "Window", "Help"].map({ control($0, role: "menu_item") }) {
         #expect(!asks(item, in: place))
     }
     let search = control("Search", role: "textbox", focused: true)
@@ -284,6 +333,7 @@ func changingAnotherPaneIsAllowed(pane: String) {
     }
     #expect(judge(.type("a b"), in: place, controls: [control("Name", role: "textbox", focused: true)]) == .allow)
     #expect(isAsk(judge(.click(point), in: place, target: control("Camera", role: "switch"))))
+    for choice in ["Always", "Never", "Anywhere"] { #expect(asks(control(choice, role: "menu_item"), in: place)) }
 }
 
 // MARK: - Permission dialogs of macOS
@@ -328,7 +378,7 @@ func aLineBreakInATerminalAsks(text: String) {
     #expect(isAsk(judge(.setText(ref: "1", text: text), in: terminal, target: shell)))
 }
 
-@Test(arguments: ["c", "a", "e", "u", "k", "w", "l"])
+@Test(arguments: ["c", "a", "e", "u", "k", "w", "l", "tab", "left", "right", "up", "down"])
 func harmlessKeysAreAllowedInTerminals(key: String) {
     for keys in [["ctrl", key], [key.uppercased(), "Control"], ["rightcontrol+\(key)"], [key], ["cmd", "c"], ["left"], ["space"]] {
         #expect(judge(.key(keys), in: terminal, controls: [shell]) == .allow)
@@ -399,13 +449,28 @@ func deleteAsksWhereItRemovesWhatIsSelected(place: Place) {
     #expect(judge(.key(["delete"]), in: safari, controls: [control("Hello", role: "row", focused: true)]) == .allow)
 }
 
+/// As the text of a draft in Mail is, unlike that of a received mail.
+@Test func deleteIsAllowedInAWebAreaThatCanBeEdited() {
+    for keys in [["delete"], ["backspace"], ["forward_delete"], ["option", "delete"]] {
+        func asks(_ actions: Set<String>) -> Bool {
+            isAsk(judge(.key(keys), in: mail, controls: [control("Message", role: "web_area", focused: true, actions: actions)]))
+        }
+        #expect(!asks(["set_text"]) && !asks(["set_value", "focus"]))
+        #expect(asks([]) && asks(["focus", "press"]))
+        let row = control("Hello", role: "row", focused: true, actions: ["set_value"])
+        #expect(isAsk(judge(.key(keys), in: mail, controls: [row])))
+    }
+}
+
 // MARK: - Dragging
 
 @Test func droppingOnTheTrashAsks() {
     func drop(_ target: Control?, _ place: Place) -> Bool { isAsk(RiskPolicy().judgeDrop(onto: target, state: state(place))) }
     let dock = Place(bundleID: "com.apple.dock", app: "Dock", title: "")
     #expect(drop(control("Trash", role: "dock_item"), dock) && drop(control("Bin", role: "dock_item"), dock))
-    #expect(drop(control("", role: "list"), Place(bundleID: "com.apple.finder", app: "Finder", title: "Trash")))
+    for title in ["Trash", "Bin"] {
+        #expect(drop(control("", role: "list"), Place(bundleID: "com.apple.finder", app: "Finder", title: title)))
+    }
     #expect(drop(control("", role: "table"), settings("Full Disk Access")))
     #expect(!drop(control("Downloads", role: "dock_item"), dock) && !drop(control("Trash talk", role: "row"), finder))
     #expect(!drop(nil, finder) && !drop(control("Message", role: "textarea"), messages))

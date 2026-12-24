@@ -68,8 +68,8 @@ public struct RiskPolicy: Sendable {
     public func judgeDrop(onto target: Control?, state: ScreenState) -> Verdict {
         let name = target.map { Self.words($0.name) } ?? []
         // The Trash in the Dock, or its window.
-        if [["trash"], ["bin"]].contains(name)
-            || (state.bundleID == Self.finder && Self.words(state.windowTitle) == ["trash"]) {
+        let trash: [[Substring]] = [["trash"], ["bin"]]
+        if trash.contains(name) || (state.bundleID == Self.finder && trash.contains(Self.words(state.windowTitle))) {
             return .ask(reason: "This drops something on the Trash, which deletes it.")
         }
         // Such as an app that is dropped on the list of those with full disk access.
@@ -102,25 +102,29 @@ public struct RiskPolicy: Sendable {
     /// For a click on these controls, or Space or Return while they are selected.
     private static func pressReason(_ touched: [Control], in state: ScreenState) -> String? {
         let parts = pressedParts(touched, in: state)
-        if let risky = parts.first(where: { hasRiskyName($0, among: parts) }) {
+        if let risky = parts.first(where: { hasRiskyName($0, among: parts) || postsComment($0, among: parts, in: state) }) {
             return "This presses \(shown(risky)) in \(state.appName)."
         }
         let isUnnamed = parts.contains { button in
             button.role == "button" && isBlank(button.name)
-                && !parts.contains { !isBlank($0.name) && isInside($0, button) }
+                // An icon's name, such as "Arrow Up", does not say what the button does.
+                && !parts.contains { $0.role == "text" && !isBlank($0.name) && isInside($0, button) }
         }
         guard isUnnamed, messaging.contains(state.bundleID) || isPayment(state) else { return nil }
         return "This presses a button without a name in \(state.appName), which could send or buy something."
     }
 
     /// What says what a press does: the controls it lands on, the button around
-    /// them and, for a button without a name, what is inside it.
+    /// them and, for a button, link or area without a name, what is inside it.
     private static func pressedParts(_ touched: [Control], in state: ScreenState) -> [Control] {
         let related = touched.flatMap { control in
             state.controls.filter { other in
                 guard other.enabled else { return false }
-                if isButton(control) { return isBlank(control.name) && isInside(other, control) }
-                return !isField(control) && !isContainer(control) && isLinkOrButton(other) && isInside(control, other)
+                if isLinkOrButton(control), isBlank(control.name), isInside(other, control) {
+                    return isButton(control) || !isPartOfButton(other, within: control, in: state)
+                }
+                return !isButton(control) && !isField(control) && !isContainer(control)
+                    && isLinkOrButton(other) && isInside(control, other)
             }
         }
         let all = (touched + related).filter { !isContainer($0) }
@@ -131,6 +135,11 @@ public struct RiskPolicy: Sendable {
             if fields.contains(where: { isInside(control, $0) }) { return false }
             return buttons.isEmpty || buttons.contains { isInside(control, $0) }
         }
+    }
+
+    /// Whether it belongs to a button in this area, which a press on the area does not press.
+    private static func isPartOfButton(_ control: Control, within area: Control, in state: ScreenState) -> Bool {
+        state.controls.contains { isButton($0) && isInside($0, area) && !isInside(area, $0) && isInside(control, $0) }
     }
 
     // MARK: - Keys and typing
@@ -146,7 +155,7 @@ public struct RiskPolicy: Sendable {
             return "\(chord.name) in \(app) \(chord.effect)"
         }
         if deletingApps.contains(bundle), !keys.isDisjoint(with: ["delete", "forward_delete"]),
-           !focused.contains(where: isField) {
+           !focused.contains(where: { isField($0) || isEditableArea($0) }) {
             return "Delete in \(app) can delete what is selected."
         }
         // Without areas such as the page, which can be listed as focused with a field in it.
@@ -248,6 +257,12 @@ public struct RiskPolicy: Sendable {
         ["textbox", "textarea", "combobox"].contains(control.role)
     }
 
+    /// A web area whose text can be changed, such as a draft in Mail. A mail
+    /// that is only shown is a web area too, and Delete removes that one.
+    private static func isEditableArea(_ control: Control) -> Bool {
+        control.role == "web_area" && !control.actions.isDisjoint(with: ["set_text", "set_value"])
+    }
+
     private static let containerRoles: Set<String> = [
         "application", "window", "dialog", "sheet", "popover", "group", "split_group", "scroll_area",
         "web_area", "list", "table", "tree", "column", "toolbar", "menu", "menu_bar", "tab_list",
@@ -281,6 +296,15 @@ public struct RiskPolicy: Sendable {
         "com.apple.Notes", "com.apple.Photos", "com.apple.iCal", "com.apple.reminders", "com.apple.MobileSMS",
         "com.apple.AddressBook",
     ])
+
+    private static let browsers: Set<String> = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.beta",
+        "com.google.Chrome.canary", "org.chromium.Chromium", "org.mozilla.firefox", "com.microsoft.edgemac",
+        "com.brave.Browser", "company.thebrowser.Browser",  // Arc
+        "company.thebrowser.dia", "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "com.duckduckgo.macos.browser",
+    ]
+    /// The start of the bundle IDs of web pages kept as apps.
+    private static let webAppPrefixes = ["com.apple.Safari.WebApp.", "com.google.Chrome.app."]
 
     private static let messagingSites = [
         "whatsapp", "messenger", "telegram", "discord", "slack", "microsoft teams", "google chat", "messages", "messaging",
@@ -334,10 +358,14 @@ public struct RiskPolicy: Sendable {
         "App Management", "Developer Tools", "Lockdown Mode", "Sharing", "Remote Login", "Remote Management",
         "Users & Groups", "Touch ID & Password", "Touch ID & Passcode", "Login Password", "Passwords", "Lock Screen",
         "Login Items & Extensions", "Login Items", "Extensions", "Firewall", "FileVault", "VPN", "Device Management",
-        "Profiles", "Wallet",
+        "Profiles", "Wallet", "Media & Apple Music", "Motion & Fitness", "HomeKit", "Analytics & Improvements",
+        "Apple Advertising", "Sensitive Content Warning",
     ].map { words($0) }
-    /// Buttons that change nothing. One with the name of a pane opens it.
-    private static let panelButtons = ["Back", "Forward", "Cancel", "Help"].map { words($0) }
+    /// Buttons that change nothing. One with the name of a pane opens it. The
+    /// last two are also names of ordinary panes, so as titles they do not count.
+    private static let panelButtons = ["Back", "Forward", "Cancel", "Help", "Bluetooth", "Focus"].map { words($0) }
+    /// The menu bar of System Settings. The choices of a pop-up have the same role.
+    private static let menuTitles = ["Apple", "System Settings", "Edit", "View", "Window", "Help"].map { words($0) }
 
     private static func isSecurityPane(_ state: ScreenState) -> Bool {
         state.bundleID == "com.apple.systempreferences" && !matches(in: state.windowTitle, of: securityPanes).isEmpty
@@ -345,6 +373,7 @@ public struct RiskPolicy: Sendable {
 
     private static func changesSetting(_ control: Control) -> Bool {
         if control.role == "button" { return !(panelButtons + securityPanes).contains(words(control.name)) }
+        if control.role == "menu_item" { return !menuTitles.contains(words(control.name)) }
         return isButton(control) || ["combobox", "radio_button"].contains(control.role)
     }
 
@@ -380,16 +409,33 @@ public struct RiskPolicy: Sendable {
         "send", "post", "publish", "buy", "buy now", "purchase", "place order", "place your order", "order now",
         "complete order", "pay", "transfer", "submit", "confirm", "delete", "remove", "erase", "empty trash",
         "move to trash", "replace", "overwrite", "subscribe", "book now", "donate",
+        "clear history", "don't save", "move to bin",
     ].map { words($0) }
+
+    /// Names that start like this only open something, or say what is not done.
+    private static func startsHarmless(_ name: String) -> Bool {
+        let name = name.lowercased().replacing("’", with: "'")
+        return ["new ", "find "].contains(where: name.hasPrefix) || (name.hasPrefix("don't ") && !name.hasPrefix("don't save"))
+    }
 
     /// Whether the name says that a press does something risky. The longer the
     /// name of anything but a button, the more likely it is only a title.
     private static func hasRiskyName(_ control: Control, among parts: [Control]) -> Bool {
-        guard !isField(control), !matches(in: control.name, of: riskyNames).isEmpty else { return false }
+        guard !isField(control), !startsHarmless(control.name),
+              !matches(in: control.name, of: riskyNames).isEmpty else { return false }
         let around = [control] + parts.filter { isLinkOrButton($0) && isInside(control, $0) }
         if around.contains(where: isButton) { return true }
         let mostWords = around.contains(where: isLinkOrButton) ? 3 : 2
-        return visible(control.name).split(whereSeparator: \.isWhitespace).count <= mostWords
+        // Split like the risky names, so that "how-to-delete.pdf" is not one word.
+        return words(visible(control.name)).count <= mostWords
+    }
+
+    /// Whether it is a button on a website that is only called "Comment". In
+    /// other apps that opens a note, and a longer name only shows the comments.
+    private static func postsComment(_ control: Control, among parts: [Control], in state: ScreenState) -> Bool {
+        words(visible(control.name)) == ["comment"]
+            && ([control] + parts).contains { $0.role == "button" && ($0 == control || isInside(control, $0)) }
+            && (browsers.contains(state.bundleID) || webAppPrefixes.contains(where: state.bundleID.hasPrefix))
     }
 
     private static func words(_ text: String) -> [Substring] {
@@ -492,9 +538,9 @@ public struct RiskPolicy: Sendable {
     }
 
     /// The only keys that need no question with Control in a terminal: they stop
-    /// a command, move within the line, cut text or clear the screen. A shell
-    /// can bind any other to run a command.
-    private static let harmlessWithControl = ["c", "a", "e", "u", "k", "w", "l"]
+    /// a command, move within the line, cut text, clear the screen, or go to
+    /// another tab or space. A shell can bind any other to run a command.
+    private static let harmlessWithControl = ["c", "a", "e", "u", "k", "w", "l", "tab", "left", "right", "up", "down"]
 
     /// A key combination as reasons show it, such as "Control-O". The names come
     /// from the model, so one that is not a plain word or character is quoted.
