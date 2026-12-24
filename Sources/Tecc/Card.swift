@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import TeccCore
 
 /// Reports real clicks only: when the button went down, and the programs that
@@ -7,13 +8,44 @@ import TeccCore
 final class CardButton: NSButton {
     private let onPress: (_ pressed: TimeInterval, _ sourcePIDs: [Int64]) -> Void
 
-    init(_ title: String, onPress: @escaping (_ pressed: TimeInterval, _ sourcePIDs: [Int64]) -> Void) {
+    private let isMain: Bool
+
+    init(_ title: String, isMain: Bool, onPress: @escaping (_ pressed: TimeInterval, _ sourcePIDs: [Int64]) -> Void) {
         self.onPress = onPress
+        self.isMain = isMain
         super.init(frame: .zero)
-        self.title = title
-        bezelStyle = .push
+        isBordered = false
         refusesFirstResponder = true
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        self.title = title
+        style()
     }
+
+    override var title: String { didSet { style() } }
+
+    private func style() {
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: isMain ? NSColor.white : NSColor.labelColor,
+        ])
+        invalidateIntrinsicContentSize()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: max(super.intrinsicContentSize.width + 32, 84), height: 34)
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = isMain
+            ? PointerLayer.color.withAlphaComponent(isHighlighted ? 0.75 : 1).cgColor
+            : NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.18 : 0.08).cgColor
+    }
+
+    override var isHighlighted: Bool { didSet { needsDisplay = true } }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
@@ -46,67 +78,69 @@ final class CardButton: NSButton {
     }
 }
 
-final class CardView: NSView {
+@MainActor @Observable
+final class CardModel {
     /// Says why a click did not count.
-    let hint = NSTextField(wrappingLabelWithString: "")
+    var hint = ""
+    var isShown = false
+}
 
-    init(summary: String, onAllow: @escaping (TimeInterval, [Int64]) -> Void, onCancel: @escaping (TimeInterval) -> Void) {
-        super.init(frame: .zero)
-        let title = NSTextField(labelWithString: "Allow this?")
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
+struct CardView: View {
+    static let width = 400.0
 
-        let scroll = NSTextView.scrollableTextView()
-        scroll.drawsBackground = false
-        scroll.autohidesScrollers = false
-        scroll.scrollerStyle = .legacy
-        let text = scroll.documentView as! NSTextView
-        text.isRichText = false
-        text.isEditable = false
-        text.isSelectable = false
-        text.drawsBackground = false
-        text.font = .systemFont(ofSize: 13)
-        text.textColor = .labelColor
-        text.textContainerInset = NSSize(width: 0, height: 4)
-        // All of it, as plain text.
-        text.string = summary
+    let summary: String
+    let model: CardModel
+    let onAllow: (TimeInterval, [Int64]) -> Void
+    let onCancel: (TimeInterval) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-        hint.font = .systemFont(ofSize: 11)
-        hint.maximumNumberOfLines = 2
-        hint.isSelectable = false
-        hint.preferredMaxLayoutWidth = 290
-
-        let cancel = CardButton("Cancel") { pressed, _ in onCancel(pressed) }
-        let allow = CardButton("Allow", onPress: onAllow)
-        let buttons = NSStackView(views: [hint, NSView(), cancel, allow])
-
-        let stack = NSStackView(views: [title, scroll, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        let background = PanelBackground(content: stack)
-        background.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(background)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 520), heightAnchor.constraint(equalToConstant: 260),
-            background.widthAnchor.constraint(equalTo: widthAnchor), background.heightAnchor.constraint(equalTo: heightAnchor),
-            background.centerXAnchor.constraint(equalTo: centerXAnchor), background.centerYAnchor.constraint(equalTo: centerYAnchor),
-            scroll.widthAnchor.constraint(equalToConstant: 484), buttons.widthAnchor.constraint(equalToConstant: 484),
-            cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
-            allow.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
-        ])
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Allow this?").font(.system(size: 15, weight: .semibold))
+            // All of it, as plain text.
+            ScrollView {
+                Text(verbatim: summary)
+                    .font(.system(size: 13.5))
+                    .lineSpacing(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
+            .frame(maxHeight: 150)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text(model.hint).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                Press(title: "Cancel", isMain: false) { pressed, _ in onCancel(pressed) }.fixedSize()
+                Press(title: "Allow", isMain: true, onPress: onAllow).fixedSize()
+            }
+        }
+        .padding(20)
+        .frame(width: Self.width)
+        .modifier(Glass(outline: RoundedRectangle(cornerRadius: 28, style: .continuous)))
+        .opacity(model.isShown ? 1 : 0)
+        .scaleEffect(model.isShown || reduceMotion ? 1 : 0.94, anchor: .bottom)
+        .offset(y: model.isShown || reduceMotion ? 0 : 12)
+        .padding(Look.margin)
+        .animation(reduceMotion ? Look.quick : Look.spring, value: model.isShown)
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    private struct Press: NSViewRepresentable {
+        let title: String, isMain: Bool
+        let onPress: (TimeInterval, [Int64]) -> Void
+
+        func makeNSView(context: Context) -> CardButton { CardButton(title, isMain: isMain, onPress: onPress) }
+        func updateNSView(_ view: CardButton, context: Context) {}
+    }
 }
 
 /// The card on the screen, next to the bar. It never has the keyboard.
 @MainActor
 final class Card: ApprovalCard {
     private let bar: Bar
-    private var panel: QuietPanel?
+    private var glass: GlassPanel?
     /// The latest one that was closed.
-    private var closed: QuietPanel?
+    private var closed: GlassPanel?
 
     init(nextTo bar: Bar) { self.bar = bar }
 
@@ -114,45 +148,49 @@ final class Card: ApprovalCard {
         close()
         // Set once the card is there, since building it takes a moment.
         var shown = TimeInterval.infinity
-        weak var card: CardView?
+        let model = CardModel()
         /// Whether the click counts. If not, the card says why.
         func counts(_ pressed: TimeInterval, _ sources: [Int64]?) -> Bool {
             let problem = ApprovalClick.hint(pressed: pressed, shown: shown, sourcePIDs: sources)
-            card?.hint.stringValue = problem ?? ""
+            model.hint = problem ?? ""
             return problem == nil
         }
-        let view = CardView(summary: summary, onAllow: { pressed, sources in
+        let view = QuietHostingView(rootView: CardView(summary: summary, model: model, onAllow: { pressed, sources in
             if counts(pressed, sources) { answer(true) }
         }, onCancel: { pressed in
             if counts(pressed, nil) { answer(false) }
-        })
-        card = view
-        let panel = QuietPanel(content: view)
+        }))
+        let size = view.fittingSize
+        let glass = GlassPanel(content: view) {
+            CGRect(origin: .zero, size: size).insetBy(dx: Look.margin, dy: Look.margin)
+        }
         guard let area = Screens.frontArea else { return false }
         // Above the bar if there is room, and never over its Stop button.
-        let above = CGPoint(x: bar.frame.minX, y: bar.frame.maxY + BarPlacement.margin)
-        let fits = area.contains(CGRect(origin: above, size: panel.frame.size))
-        panel.setFrameOrigin(BarPlacement.origin(
-            for: panel.frame.size, in: area, current: bar.isVisible && fits ? above : nil,
+        let above = CGPoint(x: bar.frame.midX - glass.frame.width / 2, y: bar.frame.maxY + 14)
+        let fits = area.contains(CGRect(origin: above, size: glass.frame.size))
+        glass.place(BarPlacement.origin(
+            for: glass.frame.size, in: area, current: bar.isVisible && fits ? above : nil,
             avoiding: bar.isVisible ? bar.frame : nil
         ))
-        panel.orderFrontRegardless()
+        glass.panel.orderFrontRegardless()
+        glass.followMouse()
         shown = ProcessInfo.processInfo.systemUptime
-        guard panel.isVisible else { return false }
-        self.panel = panel
+        guard glass.panel.isVisible else { return false }
+        model.isShown = true
+        self.glass = glass
         return true
     }
 
     func close() {
-        guard let panel else { return }
-        panel.orderOut(nil)
-        closed = panel
-        self.panel = nil
+        guard let glass else { return }
+        glass.panel.orderOut(nil)
+        closed = glass
+        self.glass = nil
     }
 
     /// It may cover the target, so it has to be gone before anything is done.
     func waitUntilGone() async {
-        await closed?.waitUntilShownAsIs()
+        await closed?.panel.waitUntilShownAsIs()
         closed = nil
     }
 }

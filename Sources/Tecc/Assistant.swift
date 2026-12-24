@@ -87,9 +87,9 @@ final class Assistant {
             bar.update { $0.apply(progress) }
         }
         controller.onUnexpectedEnd = { [latch] in latch.stop(.controllerEnded) }
-        bar.view.onSend = { [unowned self] in desk.send($0) }
-        bar.view.onStop = { [unowned self] in desk.stop(.button) }
-        bar.view.onClose = { [unowned self] in close() }
+        bar.model.onSend = { [unowned self] in desk.send($0) }
+        bar.model.onStop = { [unowned self] in desk.stop(.button) }
+        bar.model.onClose = { [unowned self] in close() }
         bar.setRunning(false)
     }
 
@@ -130,8 +130,6 @@ final class Assistant {
             cursor.show()
         case .ending:
             cursor.hide()
-            // Without any news it was stopped before it began.
-            if latest == nil { bar.update { $0.isEnding() } }
             bar.setSharing(false)
             if closesWhenEnded { bar.hide() }
         case .idle:

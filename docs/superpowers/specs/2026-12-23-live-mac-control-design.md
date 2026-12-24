@@ -39,7 +39,7 @@ Zach chose the "live and fast" version. A realtime voice and vision model works 
 
 - Speak or type. It answers out loud and in text; voice can be muted.
 - Before each click, the target gets a brief outline on screen. Before typing, key presses and scrolling, the bar says what is coming and where.
-- Moving the mouse yourself, pressing Escape twice, or Stop ends the action at once. It stays stopped until you tell it to continue.
+- Moving the mouse yourself makes Tecc wait for a moment. Esc or Stop ends the task at once.
 - Before sending, buying, permanently deleting or another risky step (listed below), the bar shows exactly what will happen, with Allow and Cancel. Nothing happens until you press Allow. Saying "yes" out loud does not count, because audio playing nearby could say it.
 - An indicator is visible whenever the screen or microphone is being shared with the model. Closing the bar ends both.
 
@@ -93,6 +93,8 @@ Zach tried the first build: "this sucks rn. the ai is dumb, it asks dumb questio
 - **Model.** A Google computer-use model does the work through the Interactions API: `gemini-4-carbon`, compared on this Mac with `gemini-helium`; the better one stays. Gemini Live is only for talking, once voice is added. Requests use `store: false` and carry the whole task each time, so Google does not keep the conversation for later requests.
 - **One loop.** Request and picture go out; steps come back; Tecc does them; a fresh picture goes back. No steps means finished. Several steps can come at once and are done in a row, until one fails or another app comes to the front.
 - **Input.** Tecc sends mouse and keyboard events itself, because the NOCA controller takes a full screenshot before every click and every 40 typed characters. NOCA still reads the front window's controls. macOS itself is asked what is under a point before a click.
+- **Giving way.** Moving the mouse no longer ends a task. Tecc lets go within a quarter of a second, waits until the mouse has rested for a second, takes a fresh picture and goes on. If you click, scroll or type, it pauses until you press Continue. Esc or Stop ends the task. There is no message about any of it.
+- **Look.** One slim capsule of clear glass with a thin white edge and a soft shadow. It changes its shape with a single spring: a field, the words you say, what Tecc does, an answer, a check mark. It leaves by itself. The Allow card is the same glass.
 - **Questions.** Only before sending, posting, buying, deleting, overwriting, running a command, or changing security or privacy settings, and when Google's own safety check asks for it, which its terms require. It never types into password fields.
 - **Talking to it (asked for by Zach on 2026-12-23).** "you need to be able to talk to it with fastest transcription possible and give it a voice when it is asked questions. otherwise it shouldnt talk". Hold Option-Space, speak, let go: the request is sent. A short press opens the bar for typing, as before. Speech becomes text on the Mac itself with Apple's `SpeechTranscriber` in its fast mode, measured on this Mac at 0.03 to 0.23 s from the last sound to the full sentence; no sound leaves the Mac. The words appear in the bar while they are spoken.
 - **Its voice.** It speaks only the answer to a question the user asked. It is silent for everything else: starting, progress, "done", errors, and its own Allow questions, which stay on the card. This replaces "It answers out loud and in text" and Gemini Live as the way to talk.

@@ -27,7 +27,7 @@ final class Measure: NSObject, NSApplicationDelegate {
         window.contentView = view
         self.window = window
         // Only the tasks are measured, so nothing can be sent from the bar.
-        assistant.bar.view.onSend = { _ in }
+        assistant.bar.model.onSend = { _ in }
         view.onChoose = { [unowned self] in choose() }
         view.onStart = { [unowned self] in start() }
         view.onAnswer = { [unowned self] isYes in change { $0.answer(isYes) } }
@@ -172,7 +172,7 @@ final class Measure: NSObject, NSApplicationDelegate {
             let counts = recorder.hasSession
             // The status is only shown, never kept.
             var text = (counts ? "The run has ended. " : "The model was never reached, so this run was not recorded. ")
-                + assistant.bar.text.status
+                + assistant.bar.text.line
             if task.check == .setting, setting?.isBack == false {
                 text += "\n“Animate opening applications” is not back at its first position. Please set it yourself."
             }
@@ -269,9 +269,9 @@ private final class QuestionView: NSStackView {
 
     private let label = NSTextField(wrappingLabelWithString: "")
     private let hint = NSTextField(labelWithString: "")
-    private lazy var yes = CardButton("Yes") { [unowned self] pressed, _ in click(pressed) { self.onAnswer(true) } }
-    private lazy var no = CardButton("No") { [unowned self] pressed, _ in click(pressed) { self.onAnswer(false) } }
-    private lazy var other = CardButton("") { [unowned self] pressed, _ in click(pressed) { self.onChange() } }
+    private lazy var yes = CardButton("Yes", isMain: false) { [unowned self] pressed, _ in click(pressed) { self.onAnswer(true) } }
+    private lazy var no = CardButton("No", isMain: false) { [unowned self] pressed, _ in click(pressed) { self.onAnswer(false) } }
+    private lazy var other = CardButton("", isMain: false) { [unowned self] pressed, _ in click(pressed) { self.onChange() } }
     private var content = Content.none
     private var shown: TimeInterval = 0
 

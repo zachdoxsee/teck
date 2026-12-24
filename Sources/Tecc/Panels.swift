@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import TeccCore
 
 /// A panel above other apps that never makes Tecc the front app. It gets the
@@ -49,35 +50,64 @@ final class QuietPanel: NSPanel {
     }
 }
 
-/// A button that works by click without taking the keyboard, also while
-/// another app is in front.
-final class QuietButton: NSButton {
-    convenience init(_ title: String, target: AnyObject, action: Selector) {
-        self.init(title: title, target: target, action: action)
-        refusesFirstResponder = true
+/// A panel with one piece of glass in it and room for its shadow. Clicks count
+/// only on the glass; everywhere else they reach the app below.
+@MainActor
+final class GlassPanel {
+    let panel: QuietPanel
+    /// The glass inside the panel, from its top left corner. Empty when there is none.
+    private let shape: () -> CGRect
+    private var monitors: [Any] = []
+
+    init(content: NSView, shape: @escaping () -> CGRect) {
+        panel = QuietPanel(content: content)
+        panel.hasShadow = false
+        panel.appearance = NSAppearance(named: .aqua)
+        panel.ignoresMouseEvents = true
+        self.shape = shape
+        let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        monitors = [
+            NSEvent.addGlobalMonitorForEvents(matching: kinds) { [weak self] _ in self?.followMouse() },
+            NSEvent.addLocalMonitorForEvents(matching: kinds) { [weak self] in self?.followMouse(); return $0 },
+        ].compactMap(\.self)
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    isolated deinit { monitors.forEach(NSEvent.removeMonitor) }
+
+    /// Where the glass is, in AppKit's coordinates.
+    var frame: CGRect {
+        let shape = shape()
+        return CGRect(
+            x: panel.frame.minX + shape.minX, y: panel.frame.maxY - shape.maxY, width: shape.width, height: shape.height
+        )
+    }
+
+    /// Puts the glass there, whatever room is around it.
+    func place(_ origin: CGPoint, isGliding: Bool = false) {
+        let now = frame.origin
+        let target = CGRect(
+            x: panel.frame.minX + origin.x - now.x, y: panel.frame.minY + origin.y - now.y,
+            width: panel.frame.width, height: panel.frame.height
+        )
+        guard isGliding, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return panel.setFrame(target, display: true)
+        }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = 0.28
+            $0.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.1, 0.15, 1)
+            panel.animator().setFrame(target, display: true)
+        }
+    }
+
+    func followMouse() {
+        let isOnGlass = panel.isVisible && frame.contains(NSEvent.mouseLocation)
+        if panel.ignoresMouseEvents == isOnGlass { panel.ignoresMouseEvents = !isOnGlass }
+    }
 }
 
-/// The background of the bar and the card.
-final class PanelBackground: NSVisualEffectView {
-    init(content: NSView) {
-        super.init(frame: .zero)
-        material = .popover
-        state = .active
-        wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.masksToBounds = true
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: leadingAnchor), content.trailingAnchor.constraint(equalTo: trailingAnchor),
-            content.topAnchor.constraint(equalTo: topAnchor), content.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+/// SwiftUI in a panel that is not in front: the first click counts.
+final class QuietHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 enum Screens {

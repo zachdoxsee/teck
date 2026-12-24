@@ -3,10 +3,22 @@
 public struct BarText: Sendable, Equatable {
     static let longest = 240
 
-    /// How the request is going, or what the model says.
-    public private(set) var status = ""
-    /// What Tecc is about to do, in Tecc's own words.
-    public private(set) var step = ""
+    public enum Mode: Sendable, Equatable {
+        case asking, listening, working
+        /// The user has the mouse for a moment, and Tecc goes on by itself.
+        case givingWay
+        /// The user took over, and has to say when Tecc goes on.
+        case paused
+        /// `line` is what the model said last.
+        case answer
+        case done
+        /// `line` says what went wrong.
+        case problem
+    }
+
+    public private(set) var mode = Mode.asking
+    /// What to show. Empty when the mode alone says it.
+    public private(set) var line = ""
 
     /// The latest part of what the model says, as it came.
     private var said = ""
@@ -15,41 +27,47 @@ public struct BarText: Sendable, Equatable {
 
     public mutating func prepare() {
         self = BarText()
-        status = "Getting ready…"
-    }
-
-    /// Stopped while it was getting ready, but not at an end yet.
-    public mutating func isEnding() {
-        status = "Still ending. If macOS is asking you something, answer that first."
+        (mode, line) = (.working, "Getting ready")
     }
 
     public mutating func willAct(_ summary: String) {
-        step = Self.start(of: summary)
+        (mode, line) = (.working, Self.start(of: summary))
         // What the model says after this is about the next thing.
         said = ""
     }
 
     public mutating func isAsking(_ isAsking: Bool) {
-        step = isAsking ? "Waiting for your answer." : ""
+        (mode, line) = (.working, isAsking ? "Waiting for you" : "")
     }
+
+    /// The user moved the mouse, or took over.
+    public mutating func gaveWay(isPaused: Bool) { (mode, line) = (isPaused ? .paused : .givingWay, "") }
+
+    public mutating func goesOn() { (mode, line) = (.working, "") }
 
     public mutating func apply(_ progress: Progress) {
         switch progress {
-        case .started: status = "Working…"
+        case .started: (mode, line) = (.working, "")
+        // Shown at the end. In between, what Tecc does says more.
         case .says(let text):
             // Kept longer than shown, because cleaning can make it shorter.
             said = String((said + text).suffix(4 * Self.longest))
-            if let all = ApprovalText.cleaned(said, limit: 4 * Self.longest) {
-                status = all.count > Self.longest ? "…" + all.suffix(Self.longest - 1) : all
-            }
         // The gate tells it better, just before each action.
         case .doing, .needsAllow: break
         // This does not go through the gate.
-        case .opening(let app): willAct("Opening \(app)…")
-        case .finished: step = "Done."
-        case .failed(let why): (status, step) = (Self.start(of: why), "")
-        case .stopped(let reason): (status, step) = (Self.words(for: reason), "")
+        case .opening(let app): willAct("Opening \(app)")
+        case .finished:
+            line = ApprovalText.cleaned(said, limit: 4 * Self.longest).map(Self.end) ?? ""
+            mode = line.isEmpty ? .done : .answer
+        case .failed(let why): (mode, line) = (.problem, Self.start(of: why))
+        case .stopped(let reason):
+            line = Self.words(for: reason) ?? ""
+            mode = line.isEmpty ? .asking : .problem
         }
+    }
+
+    private static func end(of text: String) -> String {
+        text.count > longest ? "…" + text.suffix(longest - 1) : text
     }
 
     /// Quotation marks stay, unlike in names, since Tecc wrote them.
@@ -59,13 +77,12 @@ public struct BarText: Sendable, Equatable {
         return line.count > longest ? line.prefix(longest - 1) + "…" : line
     }
 
-    private static func words(for reason: StopReason) -> String {
+    /// Nil when the user stopped it: they know that already.
+    private static func words(for reason: StopReason) -> String? {
         switch reason {
-        case .mouseMoved: "Stopped, because you moved the mouse."
-        case .doubleEscape: "Stopped, because you pressed Escape twice."
-        case .button: "Stopped."
-        case .connectionLost: "Stopped, because the connection was lost."
-        case .controllerEnded: "Stopped, because the part of Tecc that works the Mac ended unexpectedly."
+        case .mouseMoved, .doubleEscape, .button: nil
+        case .connectionLost: "The connection was lost."
+        case .controllerEnded: "The part of Tecc that works the Mac ended unexpectedly."
         }
     }
 }

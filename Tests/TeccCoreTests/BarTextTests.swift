@@ -6,98 +6,94 @@ struct BarTextTests {
     @Test func itFollowsTheRequest() {
         var text = BarText()
         text.prepare()
-        #expect(text.status == "Getting ready…")
+        #expect(text.mode == .working)
+        #expect(text.line == "Getting ready")
         text.apply(.started)
-        #expect(text.status == "Working…")
-        text.apply(.says("I will open "))
-        text.apply(.says("the note."))
-        #expect(text.status == "I will open the note.")
+        #expect(text.line == "")
         text.willAct("Press “New” in “Notes”.")
-        #expect(text.step == "Press “New” in “Notes”.")
         text.apply(.doing("press"))
-        #expect(text.step == "Press “New” in “Notes”.")
-        text.apply(.says("Next one."))
-        #expect(text.status == "Next one.")
+        #expect(text.line == "Press “New” in “Notes”.")
+        text.apply(.opening("“Mail”"))
+        #expect(text.line == "Opening “Mail”")
         text.apply(.finished)
-        #expect(text.status == "Next one.")
-        #expect(text.step == "Done.")
+        #expect(text.mode == .done)
+        #expect(text.line == "")
     }
 
-    @Test func itSaysThatAnAppIsBeingOpened() {
+    @Test func onlyTheLastWordsOfTheModelAreShown() {
         var text = BarText()
-        text.willAct("Press “New” in “Notes”.")
-        text.apply(.opening("“Mail”"))
-        #expect(text.step == "Opening “Mail”…")
-        // What the model says after this is about the next thing.
-        text.apply(.says("Mail is next."))
-        #expect(text.status == "Mail is next.")
+        text.prepare()
+        text.apply(.says("I will open the note."))
+        #expect(text.line == "Getting ready")
+        text.willAct("Something")
+        text.apply(.says("It is at "))
+        text.apply(.says("10:30."))
+        #expect(text.line == "Something")
+        text.apply(.finished)
+        #expect(text.mode == .answer)
+        #expect(text.line == "It is at 10:30.")
     }
 
     @Test func aNewRequestBeginsEmpty() {
         var text = BarText()
         text.apply(.says("Old"))
-        text.willAct("Old")
         text.prepare()
-        text.apply(.says("New"))
-        #expect(text.status == "New")
-        #expect(text.step == "")
+        text.apply(.finished)
+        #expect(text.mode == .done)
     }
 
-    @Test func whatTheModelSaysIsCutToItsLatestPart() {
+    @Test func longTextsAreCutToOneShortLine() {
         var text = BarText()
+        text.willAct("Type in “Notes”.\nThe text:\n" + String(repeating: "x", count: 5000))
+        #expect(text.line.hasPrefix("Type in “Notes”. The text"))
+        #expect(text.line.count <= BarText.longest)
+        #expect(!text.line.contains("\n"))
         for number in 0..<500 { text.apply(.says("word\(number)\n\n\n")) }
-        #expect(text.status.count <= BarText.longest)
-        #expect(text.status.hasPrefix("…"))
-        #expect(text.status.hasSuffix("word499"))
-        #expect(!text.status.contains("\n"))
+        text.apply(.finished)
+        #expect(text.line.count <= BarText.longest)
+        #expect(text.line.hasPrefix("…"))
+        #expect(text.line.hasSuffix("word499"))
+        #expect(!text.line.contains("\n"))
     }
 
-    @Test func whatHappensIsCutToOneShortLine() {
+    /// The user knows why, and a message about it only gets in the way.
+    @Test(arguments: [StopReason.mouseMoved, .doubleEscape, .button])
+    func whatTheUserStoppedNeedsNoWords(_ reason: StopReason) {
         var text = BarText()
-        text.willAct("Type in “Notes”.\nThe text, up to the end of this message:\n" + String(repeating: "x", count: 5000))
-        #expect(text.step.hasPrefix("Type in “Notes”. The text"))
-        #expect(text.step.count <= BarText.longest)
-        #expect(!text.step.contains("\n"))
+        text.willAct("Something")
+        text.apply(.stopped(reason))
+        #expect(text.mode == .asking)
+        #expect(text.line == "")
     }
 
-    @Test func itSaysWhyItStopped() {
-        for (reason, words) in [
-            (StopReason.mouseMoved, "Stopped, because you moved the mouse."),
-            (.doubleEscape, "Stopped, because you pressed Escape twice."),
-            (.button, "Stopped."), (.connectionLost, "Stopped, because the connection was lost."),
-            (.controllerEnded, "Stopped, because the part of Tecc that works the Mac ended unexpectedly."),
-        ] {
-            var text = BarText()
-            text.willAct("Something")
-            text.apply(.stopped(reason))
-            #expect(text.status == words)
-            #expect(text.step == "")
-        }
-    }
-
-    @Test func itSaysThatItIsStillEnding() {
+    @Test(arguments: [StopReason.connectionLost, .controllerEnded])
+    func anEndThatNobodyWantedIsExplained(_ reason: StopReason) {
         var text = BarText()
-        text.prepare()
-        text.isEnding()
-        #expect(text.status == "Still ending. If macOS is asking you something, answer that first.")
-        text.apply(.stopped(.button))
-        #expect(text.status == "Stopped.")
+        text.apply(.stopped(reason))
+        #expect(text.mode == .problem)
+        #expect(!text.line.isEmpty)
     }
 
     @Test func aFailureIsShown() {
         var text = BarText()
         text.willAct("Something")
         text.apply(.failed("No\u{202E} connection."))
-        #expect(text.status == "No connection.")
-        #expect(text.step == "")
+        #expect(text.mode == .problem)
+        #expect(text.line == "No connection.")
     }
 
-    @Test func itAsksForAnAnswer() {
+    @Test func itWaitsForTheUser() {
         var text = BarText()
         text.isAsking(true)
-        #expect(text.step == "Waiting for your answer.")
+        #expect(text.line == "Waiting for you")
         text.isAsking(false)
-        #expect(text.step == "")
+        #expect(text.line == "")
+        text.gaveWay(isPaused: false)
+        #expect(text.mode == .givingWay)
+        text.gaveWay(isPaused: true)
+        #expect(text.mode == .paused)
+        text.goesOn()
+        #expect(text.mode == .working)
     }
 }
 

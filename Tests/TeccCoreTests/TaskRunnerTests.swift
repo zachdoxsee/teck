@@ -1105,7 +1105,7 @@ private let done = "Done. Look again to see what changed."
         // `BarText` shortens what is longer.
         var text = BarText()
         text.apply(.failed(TaskRunner.screenNotCaptured))
-        #expect(text.status == TaskRunner.screenNotCaptured)
+        #expect(text.line == TaskRunner.screenNotCaptured)
     }
 }
 
