@@ -24,7 +24,7 @@ scripts/build-app.sh
 open build/Tecc.app
 ```
 
-`controller/setup.sh` downloads the part that works the Mac, NVIDIA NOCA and a Python for it, into `controller/`. It is needed once, and again when it changes. The app is signed locally. If your keychain has a code signing certificate named "Tecc Local Signing", the build uses it and macOS should keep the access you gave across rebuilds. Without one it is signed ad hoc, and macOS may ask for access again after each rebuild.
+`controller/setup.sh` downloads the part that works the Mac, NVIDIA NOCA and a Python for it, into `controller/`. It is needed once, and again when it changes. The app is signed locally. With an "Apple Development" certificate, which Xcode makes for any Apple account, macOS should keep the access you gave across rebuilds, and not ask about the saved key again. A certificate of your own named "Tecc Local Signing" also keeps the access, but macOS asks about the key after each rebuild. Without either it is signed ad hoc, and macOS may ask for access again after each rebuild.
 
 ## Approvals
 

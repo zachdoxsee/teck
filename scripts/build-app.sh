@@ -58,10 +58,18 @@ for part in noca venv; do
     cp -R "$root/controller/$part" "$app/Contents/Resources/controller/$part"
 done
 
-certificate="Tecc Local Signing"
-if [[ "$(security find-identity -p codesigning)" == *"\"$certificate\""* ]]; then
-    codesign --force --timestamp=none -s "$certificate" "$app"
-    echo "Built $app, signed with \"$certificate\""
+# An Apple certificate has a team, which lets macOS see each new build as the
+# same app, also for the key in the keychain. Our own one does that for all but
+# the keychain.
+identities="$(security find-identity -v -p codesigning)"
+apple="$(sed -n 's/.*"\(Apple Development: .*\)"$/\1/p' <<< "$identities" | head -1)"
+own="Tecc Local Signing"
+if [ -n "$apple" ]; then
+    codesign --force --timestamp=none -s "$apple" "$app"
+    echo "Built $app, signed with your Apple certificate"
+elif [[ "$(security find-identity -p codesigning)" == *"\"$own\""* ]]; then
+    codesign --force --timestamp=none -s "$own" "$app"
+    echo "Built $app, signed with \"$own\""
 else
     codesign --force -s - "$app"
     echo "Built $app, signed ad hoc: macOS may ask for access again"
