@@ -52,6 +52,9 @@ public enum MacAction: Sendable, Equatable {
 
 public enum ScrollDirection: String, Sendable { case up, down, left, right }
 
+/// Which button is clicked, and how often.
+public enum ClickKind: Sendable, Equatable { case single, double, triple, right, middle }
+
 public enum ActionOutcome: Sendable, Equatable { case done, refused(String), unknown }
 
 /// Looks at the front window and acts on it.
