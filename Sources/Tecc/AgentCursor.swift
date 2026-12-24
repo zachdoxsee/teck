@@ -53,12 +53,15 @@ final class AgentCursor {
     }
 
     private func sheet(on display: Display) -> Sheet {
-        let root = CALayer()
-        // Like the coordinates of `Display`, with y downwards.
-        root.isGeometryFlipped = true
         let view = NSView(frame: CGRect(origin: .zero, size: display.frame.size))
-        view.layer = root
+        view.layer = CALayer()
         view.wantsLayer = true
+        // Like the coordinates of `Display`, with y downwards. Not the view's own
+        // layer, whose direction AppKit sets back.
+        let root = CALayer()
+        root.frame = view.bounds
+        root.isGeometryFlipped = true
+        view.layer?.addSublayer(root)
         let panel = QuietPanel(content: view)
         panel.ignoresMouseEvents = true
         panel.hasShadow = false
