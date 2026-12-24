@@ -134,6 +134,7 @@ private final class TapThread: Sendable {
 /// The tap's state. Only the tap's own thread touches it.
 private final class TapHandler {
     private static let escapeKeyCode: Int64 = 53
+    private static let spaceKeyCode: Int64 = 49
     private static let moves: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     private static let clicks: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 
@@ -196,6 +197,9 @@ private final class TapHandler {
         case .keyDown:
             // A key that is held down from before the request is not a new one.
             guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
+            // Option-Space is for Tecc, which opens the bar or listens.
+            let held = event.flags.intersection([.maskAlternate, .maskCommand, .maskControl, .maskShift])
+            if event.getIntegerValueField(.keyboardEventKeycode) == Self.spaceKeyCode, held == .maskAlternate { return }
             // Nothing about any other key is kept.
             if event.getIntegerValueField(.keyboardEventKeycode) == Self.escapeKeyCode {
                 takeover.escape(isFromController: false)

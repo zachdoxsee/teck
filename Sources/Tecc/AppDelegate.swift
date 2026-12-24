@@ -5,8 +5,11 @@ import TeccCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let assistant = Assistant()
-    private lazy var hotKey = HotKey { [unowned self] in assistant.open() }
-    private let setupView = SetupView(store: LoginKeychain())
+    private lazy var hotKey = HotKey(
+        onPress: { [unowned self] in assistant.voice.press(at: $0) },
+        onRelease: { [unowned self] in assistant.voice.release(at: $0) }
+    )
+    private lazy var setupView = SetupView(store: LoginKeychain(), speech: assistant.voice.speech)
     private var window: NSWindow?
     /// Only when Option-Space cannot be used.
     private var statusItem: NSStatusItem?
@@ -71,12 +74,14 @@ final class SetupView: NSStackView {
     private let access = NSTextField(wrappingLabelWithString: "")
     private let hotKey = NSTextField(wrappingLabelWithString: "")
     private let keyView: KeyView
+    private let speechView: SpeechModelView
     private lazy var request = NSButton(title: "Request Access", target: self, action: #selector(requestAccess))
 
-    init(store: any KeyStore) {
+    init(store: any KeyStore, speech: SpeechModel) {
+        speechView = SpeechModelView(speech: speech)
         keyView = KeyView(store: store)
         super.init(frame: .zero)
-        for view in [hotKey, access, request, keyView] { addArrangedSubview(view) }
+        for view in [hotKey, access, request, speechView, keyView] { addArrangedSubview(view) }
         orientation = .vertical
         alignment = .leading
         spacing = 16
@@ -89,7 +94,7 @@ final class SetupView: NSStackView {
 
     func showHotKey(isWorking: Bool) {
         hotKey.stringValue = isWorking
-            ? "Press Option-Space in any app and type what Tecc should do."
+            ? "Press Option-Space in any app and type what Tecc should do, or hold it and say it."
             : "Another app uses Option-Space. Open the bar with “Tecc” in the menu bar instead."
     }
 
@@ -102,6 +107,7 @@ final class SetupView: NSStackView {
         }
         request.isHidden = status.help == nil
         keyView.refresh()
+        speechView.refresh()
     }
 
     func clearKey() { keyView.clear() }

@@ -54,7 +54,16 @@ final class Voice {
     }
 
     /// The user's words became a request, which has the bar from here on.
-    func requestBegan() { isListening = false }
+    func requestBegan() {
+        isListening = false
+        hush()
+    }
+
+    /// Ends only the answer that is being said.
+    func hush() {
+        answers.silence()
+        watchEscape()
+    }
 
     /// Ends listening and speaking. Nothing that was heard is sent.
     func silence() {

@@ -15,6 +15,9 @@ final class Assistant {
     }
 
     let bar = Bar()
+    private(set) var voice: Voice!
+    /// Says the answers of the latest request.
+    private var speaker: GeminiVoice?
     let latch: StopLatch
     /// The latest news of the latest request.
     private(set) var latest: TeccCore.Progress?
@@ -36,7 +39,6 @@ final class Assistant {
     /// Nil while the controller is not ready.
     private let client: Shared<NOCAClient?>
     private var runner: TaskRunner?
-    private var closesWhenEnded = false
     private var isStartingController = false
     private var follower: Task<Void, Never>?
 
@@ -104,32 +106,48 @@ final class Assistant {
         desk.onProgress = { [unowned self] progress in
             latest = progress
             setup.recorder?.apply(progress)
-            bar.update { $0.apply(progress) }
+            show { $0.apply(progress) }
+            // The only thing that Tecc ever says: the user asked for it.
+            if case .answers(let text) = progress, let speaker { voice.say(text, with: speaker) }
         }
+        voice = Voice(
+            bar: bar, open: { [unowned self] in open() }, stop: { [unowned self] in desk.stop(.button) },
+            send: { [unowned self] text in
+                await desk.waitForEnd(atMost: .seconds(5))
+                return !Task.isCancelled && desk.send(text)
+            }
+        )
+        voice.prepare()
         controller.onUnexpectedEnd = { client.value.withLock { $0 = nil } }
         Task { [weak self] in for await _ in news.stream { self?.showWhoHasTheMac() } }
         bar.model.onContinue = { [takeover] in takeover.goOn() }
         bar.model.onSend = { [unowned self] in desk.send($0) }
-        bar.model.onStop = { [unowned self] in desk.stop(.button) }
+        bar.model.onStop = { [unowned self] in close() }
         bar.model.onClose = { [unowned self] in close() }
         bar.setRunning(false)
     }
 
     func open() {
-        closesWhenEnded = false
+        voice.hush()
         bar.open()
     }
 
-    /// Ends the request and the sharing. The bar goes once nothing is shared
-    /// any more, so that its indicator stays true.
+    /// Ends the request, the sharing and the voice. The bar goes once nothing
+    /// is shared any more, so that its indicator stays true.
     func close() {
-        closesWhenEnded = desk.phase == .running
+        voice.silence()
         desk.stop(.button)
-        if !closesWhenEnded { bar.hide() }
+        if desk.phase == .idle { bar.hide() } else { bar.stopped() }
+    }
+
+    /// While the user talks, the bar shows only that.
+    private func show(_ change: (inout BarText) -> Void) {
+        if !voice.isListening { bar.update(change) }
     }
 
     /// Returns when it is safe to quit, after a few seconds at most.
     func quit() async {
+        voice.silence()
         desk.stop(.button)
         latch.stop(.button)
         await desk.waitForEnd(atMost: .seconds(2))
@@ -142,6 +160,7 @@ final class Assistant {
         switch phase {
         case .preparing:
             latest = nil
+            voice.requestBegan()
             takeover.reset()
             input.readLayout()
             startController()
@@ -157,13 +176,11 @@ final class Assistant {
         case .ending:
             cursor.hide()
             bar.setSharing(false)
-            if closesWhenEnded { bar.hide() }
         case .idle:
             cursor.hide()
             runner = nil
             follower?.cancel()
             takeover.reset()
-            closesWhenEnded = false
             bar.setRunning(false)
         }
     }
@@ -197,15 +214,17 @@ final class Assistant {
         guard desk.phase == .running, !latch.isStopped else { return }
         if let isPaused = takeover.isPaused {
             cursor.hide()
-            bar.update { $0.gaveWay(isPaused: isPaused) }
+            show { $0.gaveWay(isPaused: isPaused) }
         } else {
             cursor.show()
-            bar.update { $0.goesOn() }
+            show { $0.goesOn() }
         }
     }
 
     private func run(_ request: String, key: String) async -> AsyncStream<TeccCore.Progress> {
         let recorder = setup.recorder
+        // A measurement is silent.
+        speaker = recorder == nil ? GeminiVoice(apiKey: key) : nil
         // Behind every check, so that it counts what really goes out.
         let observed: any MacControl = if let recorder { ObservedControl(control, recorder: recorder) } else { control }
         let guarded = GuardedControl(observed, latch: latch, takeover: takeover, obstacle: { [weak self] in
@@ -251,18 +270,18 @@ final class Assistant {
 
 extension Assistant: UserPrompts {
     func approve(_ summary: String) async -> Bool {
-        bar.update { $0.isAsking(true) }
+        show { $0.isAsking(true) }
         // The mouse is the user's while the question is open.
         cursor.hide()
         defer {
-            bar.update { $0.isAsking(false) }
+            show { $0.isAsking(false) }
             if desk.phase == .running, takeover.isTeccsTurn { cursor.show() }
         }
         return await approval.approve(summary)
     }
 
     func willAct(_ summary: String, action: MacAction) async {
-        bar.update { $0.willAct(summary) }
+        show { $0.willAct(summary) }
         await card.waitUntilGone()
         guard let start = action.start else { return }
         await cursor.move(to: start, unless: latch)

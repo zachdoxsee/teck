@@ -66,6 +66,8 @@ final class Bar {
     /// never takes the keyboard.
     func listen() {
         opensWhenIdle = false
+        // Talking ends the request that is running.
+        if !panel.mayTakeKeyboard { isEnding = true }
         model.loudness = 0
         update { $0.hears("") }
         appear()
@@ -91,7 +93,8 @@ final class Bar {
 
     /// The user stopped the request, which may take a moment to end.
     func stopped() {
-        if !panel.mayTakeKeyboard, !isEnding { update { $0 = BarText() } }
+        opensWhenIdle = false
+        if !panel.mayTakeKeyboard { update { $0 = BarText() } }
     }
 
     /// While a request runs, the bar never has the keyboard.
