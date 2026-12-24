@@ -93,7 +93,7 @@ struct ApprovalFlowTests {
 
     private func ask() async -> Task<Bool, Never> {
         let asked = Task { await flow.approve("Press “Send”") }
-        for _ in 0..<1000 where !card.isOpen { await Task.yield() }
+        for _ in 0..<5000 where !card.isOpen { try? await Task.sleep(for: .milliseconds(1)) }
         return asked
     }
 
@@ -143,7 +143,7 @@ struct ApprovalFlowTests {
         #expect(await flow.ask("x") == .missing)
         card.canShow = true
         let asked = Task { await flow.ask("x") }
-        for _ in 0..<1000 where !card.isOpen { await Task.yield() }
+        for _ in 0..<5000 where !card.isOpen { try? await Task.sleep(for: .milliseconds(1)) }
         card.answer(false)
         #expect(await asked.value == .denied)
         latch.stop(.button)

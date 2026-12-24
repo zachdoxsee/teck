@@ -116,7 +116,7 @@ struct TalkSessionTests {
         world.talk.release(at: 12)
         world.listeners[0].answer = .success(text)
         await world.until { world.talk.phase == .idle }
-        #expect(world.news.last == .problem("I did not hear anything."))
+        #expect(world.news.last == .nothing)
     }
 
     @Test func aStopWhileListeningOrWritingSendsNothing() async {

@@ -83,6 +83,13 @@ final class Bar {
         leaveWhenRead()
     }
 
+    /// The user talked, but there were no words.
+    func heardNothing() {
+        update { $0.heardNothing() }
+        appear()
+        leaveWhenRead()
+    }
+
     func hide() {
         opensWhenIdle = false
         guard isVisible else { return }
@@ -132,7 +139,7 @@ final class Bar {
     func update(_ change: (inout BarText) -> Void) {
         var next = text
         change(&next)
-        let isOver = [.asking, .answer, .done, .problem].contains(next.mode)
+        let isOver = [.asking, .answer, .done, .unheard, .problem].contains(next.mode)
         // What still comes from a request that is over says nothing new.
         guard !isEnding || isOver || next.mode == .listening else { return }
         text = next
@@ -262,6 +269,7 @@ final class Bar {
         let time: Double
         switch text.mode {
         case .done: time = 1.4
+        case .unheard: time = 1.1
         // About how long it takes to read.
         case .answer, .problem: time = min(max(4, Double(text.line.count) / 14), 28)
         case .asking where !panel.isKeyWindow: time = 0
@@ -271,7 +279,7 @@ final class Bar {
         leaving = Task { [weak self] in
             try? await Task.sleep(for: .seconds(time))
             // Not while the mouse is on it, or while it says that Tecc sees the screen.
-            while !Task.isCancelled, let self, self.isVisible, self.isSpeaking || self.model.isSharing || (self.model.place == .island ? self.island : self.glass).isUnderMouse {
+            while !Task.isCancelled, let self, self.isVisible, self.isSpeaking || self.model.isSharing || (self.text.mode != .unheard && (self.model.place == .island ? self.island : self.glass).isUnderMouse) {
                 try? await Task.sleep(for: .milliseconds(300))
             }
             if !Task.isCancelled { self?.hide() }

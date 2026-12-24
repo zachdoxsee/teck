@@ -12,6 +12,8 @@ public struct BarText: Sendable, Equatable {
         /// `line` is what the model said last.
         case answer
         case done
+        /// The user talked, but there were no words. Nothing went wrong.
+        case unheard
         /// `line` says what went wrong.
         case problem
     }
@@ -53,6 +55,9 @@ public struct BarText: Sendable, Equatable {
 
     /// The words that Tecc has heard so far.
     public mutating func hears(_ words: String) { (mode, line) = (.listening, words) }
+
+    /// Gone again in a moment, so it is no more than a hint.
+    public mutating func heardNothing() { (mode, line) = (.unheard, "") }
 
     public mutating func goesOn() { (mode, line) = (.working, "") }
 

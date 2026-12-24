@@ -123,6 +123,9 @@ final class Voice {
             bar.requestStopped()
         case .text(let text): bar.update { $0.hears(text) }
         case .loudness(let level): bar.model.loudness = level
+        case .nothing:
+            stop()
+            bar.heardNothing()
         case .problem(let text):
             stop()
             tell(text)

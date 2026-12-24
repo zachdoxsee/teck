@@ -279,6 +279,17 @@ private let notes = screen("Bold")
 private let point = CGPoint(x: 15, y: 15)
 
 @Suite(.timeLimit(.minutes(1))) struct TaskRunnerTests {
+    @Test func aWrittenAnswerToAQuestionCountsAsAnAnswer() async {
+        for (request, isAnswer) in [("What time is it?", true), ("Open Notes", false)] {
+            let rig = Rig()
+            rig.answers(ModelTurn(text: "It is 3 pm.", calls: []))
+            var seen: [Progress] = []
+            for await step in await rig.makeRunner().run(request) { seen.append(step) }
+            #expect(seen.contains(.answers("It is 3 pm.")) == isAnswer)
+            #expect(seen.last == .finished)
+        }
+    }
+
     private let rig = Rig()
 
     /// Exactly one last word, one clean-up, and nothing after it.

@@ -112,6 +112,14 @@ struct BarTextTests {
         #expect(text.line == "No connection.")
     }
 
+    @Test func noWordsAreNoFailure() {
+        var text = BarText()
+        text.hears("")
+        text.heardNothing()
+        #expect(text.mode == .unheard)
+        #expect(text.line == "")
+    }
+
     @Test func itWaitsForTheUser() {
         var text = BarText()
         text.isAsking(true)

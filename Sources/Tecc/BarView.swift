@@ -34,6 +34,7 @@ final class BarModel {
         case .working, .givingWay: "Working"
         case .paused: "Paused"
         case .done: "Done"
+        case .unheard: "Didn’t catch that"
         case .asking, .answer, .problem: ""
         }
     }
@@ -169,7 +170,7 @@ struct BarView: View {
                 .lineLimit(1)
                 // The newest words count while listening.
                 .truncationMode(model.phase == .listening ? .head : .tail)
-                .foregroundStyle(.primary.opacity([.paused, .givingWay].contains(model.phase) ? 0.7 : 1))
+                .foregroundStyle(.primary.opacity([.paused, .givingWay, .unheard].contains(model.phase) ? 0.7 : 1))
                 .contentTransition(.interpolate)
                 .frame(maxWidth: 380, alignment: .leading)
                 .transition(.blurReplace)
@@ -243,7 +244,7 @@ struct Orb: View {
             default:
                 TimelineView(.animation(minimumInterval: 1 / 30, paused: phase != .working || reduceMotion)) { time in
                     let beat = phase == .working ? (sin(time.date.timeIntervalSinceReferenceDate * 3.4) + 1) / 2 : 0.5
-                    let isResting = phase == .paused || phase == .givingWay
+                    let isResting = [.paused, .givingWay, .unheard].contains(phase)
                     Circle()
                         .fill(RadialGradient(
                             colors: [Color(red: 0.8, green: 0.68, blue: 1), Look.violet],

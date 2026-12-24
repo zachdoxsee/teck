@@ -62,6 +62,8 @@ public final class TalkSession {
         case loudness(Double)
         /// The key was let go, and this is what the user said. It comes once.
         case said(String)
+        /// The key was let go, and there were no words.
+        case nothing
         /// Nothing is sent. The text is for the user.
         case problem(String)
     }
@@ -73,7 +75,6 @@ public final class TalkSession {
     /// the screen was locked: the microphone must not stay on.
     static let longestTalk = Duration.seconds(120)
 
-    static let nothingHeard = "I did not hear anything."
     static let refused = "Tecc may not use the microphone. Turn it on in System Settings, Privacy & Security, "
         + "Microphone. You can still type."
     static let allowed = "Tecc can hear you now. Hold Option-Space again and talk."
@@ -209,7 +210,9 @@ public final class TalkSession {
             case .success(let text) where Transcript.hasWords(text):
                 end()
                 onNews(.said(text))
-            case .success: fail(Self.nothingHeard)
+            case .success:
+                end()
+                onNews(.nothing)
             case .failure(let error): fail(error.localizedDescription)
             }
         }

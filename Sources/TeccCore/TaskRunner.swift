@@ -181,7 +181,11 @@ public actor TaskRunner {
             while mayGoOn {
                 onUsage(turn.usage)
                 if !turn.text.isEmpty { report(.says(turn.text + "\n")) }
-                if turn.calls.isEmpty { return conclude(.finished) }
+                if turn.calls.isEmpty {
+                    // Models do not always call the answer an answer.
+                    if !turn.text.isEmpty, Question.isAsked(in: request) { report(.answers(turn.text)) }
+                    return conclude(.finished)
+                }
                 let steps = turn.calls.count { $0.name != ComputerStep.answerName }
                 guard stepCount + steps <= Self.mostSteps else {
                     return conclude(.failed(Self.tooManySteps))
