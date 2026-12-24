@@ -95,9 +95,16 @@ struct NumberedLook {
     }
 
     private static func isUnnamedArea(_ control: Control) -> Bool {
-        (RiskPolicy.isContainer(control) || RiskPolicy.isDerivedContainer(control))
-            && ApprovalText.quoted(control.name) == nil
+        let isArea = RiskPolicy.isContainer(control)
+            || (derivedAreas.contains(control.role) && !control.actions.contains("press"))
+        return isArea && ApprovalText.quoted(control.name) == nil
     }
+
+    /// Areas for which the controller has no role of its own, so that it derives
+    /// one from the system's.
+    private static let derivedAreas: Set<String> = [
+        "layout_area", "layout_item", "radio_group", "drawer", "browser", "grid", "matte", "ruler", "unknown",
+    ]
 
     /// An app can make up roles of its own, which are then text from the screen too.
     private static func role(of control: Control) -> String {
