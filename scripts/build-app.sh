@@ -1,5 +1,7 @@
 #!/bin/bash
-# Builds build/Tecc.app and signs it locally (ad hoc).
+# Builds build/Tecc.app and signs it locally: with the certificate "Tecc Local
+# Signing" if the keychain has it, so that macOS keeps the access it was given
+# across rebuilds, and ad hoc if not.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,5 +54,11 @@ for part in noca venv; do
     cp -R "$root/controller/$part" "$app/Contents/Resources/controller/$part"
 done
 
-codesign --force -s - "$app"
-echo "Built $app"
+certificate="Tecc Local Signing"
+if [[ "$(security find-identity -p codesigning)" == *"\"$certificate\""* ]]; then
+    codesign --force --timestamp=none -s "$certificate" "$app"
+    echo "Built $app, signed with \"$certificate\""
+else
+    codesign --force -s - "$app"
+    echo "Built $app, signed ad hoc: macOS may ask for access again"
+fi
