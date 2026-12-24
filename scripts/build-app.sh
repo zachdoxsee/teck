@@ -15,7 +15,10 @@ fi
 swift build --package-path "$root" -c release
 bin="$(swift build --package-path "$root" -c release --show-bin-path)"
 
-rm -rf "$app"
+# The folder itself stays: a shortcut in the Dock follows it, not its name.
+mkdir -p "$app"
+find "$app" -mindepth 1 -delete
+xattr -c "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Tecc" "$app/Contents/MacOS/Tecc"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
