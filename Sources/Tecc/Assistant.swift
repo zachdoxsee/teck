@@ -232,9 +232,7 @@ final class Assistant {
         let observed: any MacControl = if let recorder { ObservedControl(control, recorder: recorder) } else { control }
         let guarded = GuardedControl(observed, latch: latch, takeover: takeover, obstacle: { [weak self] in
             await self?.obstacle() ?? nil
-        }, makeWay: { [bar] point in
-            await bar.makeWay(for: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
-        }, hasActed: { [bar] in await bar.acted() })
+        }, clearing: { [bar] in await bar.makeWay(for: $0) }, hasActed: { [bar] in await bar.acted() })
         let gate = ActionGate(
             control: guarded, policy: RiskPolicy(), latch: latch, takeover: takeover, prompts: self, excluded: excluded
         )
@@ -272,7 +270,9 @@ final class Assistant {
 }
 
 extension Assistant: UserPrompts {
-    func approve(_ summary: String) async -> Bool {
+    func approve(_ summary: String) async -> Bool { await ask(summary) == .allowed }
+
+    func ask(_ summary: String) async -> ApprovalAnswer {
         show { $0.isAsking(true) }
         // The mouse is the user's while the question is open.
         cursor.hide()
@@ -280,7 +280,7 @@ extension Assistant: UserPrompts {
             show { $0.isAsking(false) }
             if desk.phase == .running, takeover.isTeccsTurn { cursor.show() }
         }
-        return await approval.approve(summary)
+        return await approval.ask(summary)
     }
 
     func willAct(_ summary: String, action: MacAction) async {
