@@ -49,20 +49,6 @@ struct ScreenGeometryTests {
         #expect(size(100_000, 10) == CGSize(width: 1280, height: 1))
     }
 
-    /// The controller refuses a click on a point that a window covers.
-    @Test func piecesLeaveOnlyTheGapFree() {
-        let frame = CGRect(x: -70, y: -50, width: 140, height: 120)
-        let gap = CGRect(x: -3, y: -3, width: 6, height: 6)
-        let pieces = ScreenGeometry.pieces(of: frame, around: gap)
-        #expect(pieces.count == 4)
-        for x in stride(from: frame.minX, to: frame.maxX, by: 1) {
-            for y in stride(from: frame.minY, to: frame.maxY, by: 1) {
-                let point = CGPoint(x: x, y: y)
-                #expect(pieces.count { $0.contains(point) } == (gap.contains(point) ? 0 : 1))
-            }
-        }
-    }
-
     @Test func onlyThePartOnADisplayIsOutlined() {
         #expect(ScreenGeometry.visiblePart(of: CGRect(x: 10, y: 10, width: 50, height: 20), in: displays)
             == CGRect(x: 10, y: 10, width: 50, height: 20))

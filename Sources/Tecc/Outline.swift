@@ -6,7 +6,7 @@ import TeccCore
 final class Outline {
     private final class Frame: NSView {
         override func draw(_ dirtyRect: NSRect) {
-            AgentCursor.color.setStroke()
+            PointerLayer.color.setStroke()
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5)
             path.lineWidth = 4
             path.stroke()

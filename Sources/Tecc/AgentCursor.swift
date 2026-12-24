@@ -1,113 +1,127 @@
 import AppKit
 import TeccCore
 
-/// A big glowing arrow that shows where Tecc is while a request runs. Clicks go
+/// A glowing arrow that shows where Tecc is while a request runs. Clicks go
 /// through it.
 ///
-/// The controller refuses a point under any window, so the arrow is made of
-/// four windows with a small gap at its tip, where Tecc clicks.
+/// Every display has one window that never moves; only the arrow in it does,
+/// so that the window server can animate it smoothly.
 @MainActor
 final class AgentCursor {
-    static let color = NSColor(srgbRed: 0.55, green: 0.3, blue: 1, alpha: 1)
+    fileprivate struct Sheet {
+        let panel: QuietPanel, pointer: PointerLayer, display: Display
+    }
 
-    /// All of these are measured from the tip, with y downwards.
-    private static let frame = CGRect(x: -66, y: -58, width: 160, height: 160)
-    private static let gap = CGRect(x: -3, y: -3, width: 6, height: 6)
-    private static let glideTime = 0.18
-
-    private let panels: [(panel: QuietPanel, piece: CGRect)]
+    private var sheets: [Sheet] = []
     /// Where the tip is, in the coordinates of `Display`.
     private var tip = CGPoint.zero
-    private var isShown = false
-
-    init() {
-        panels = ScreenGeometry.pieces(of: Self.frame, around: Self.gap).map { piece in
-            let panel = QuietPanel(content: Piece(piece))
-            panel.ignoresMouseEvents = true
-            panel.hasShadow = false
-            panel.setContentSize(piece.size)
-            return (panel, piece)
-        }
-    }
+    private var isShown: Bool { !sheets.isEmpty }
 
     /// Appears at the mouse pointer.
     func show() {
-        place(CGEvent(source: nil)?.location ?? tip)
-        isShown = true
-        for (panel, _) in panels { panel.orderFrontRegardless() }
+        hide()
+        tip = CGEvent(source: nil)?.location ?? tip
+        sheets = Screens.displays().map(sheet)
+        for sheet in sheets { sheet.panel.orderFrontRegardless() }
+        HiddenPointer.hide()
     }
 
     func hide() {
-        isShown = false
-        for (panel, _) in panels { panel.orderOut(nil) }
+        for sheet in sheets { sheet.panel.orderOut(nil) }
+        sheets = []
+        HiddenPointer.show()
     }
 
-    /// Glides there, or jumps after a stop. Returns when `target` is free to
-    /// be clicked.
+    /// Glides there and returns on arrival, or at once after a stop.
     func move(to target: CGPoint, unless latch: StopLatch) async {
-        guard isShown else { return }
-        let start = tip, began = ProcessInfo.processInfo.systemUptime
-        if hypot(target.x - start.x, target.y - start.y) > 2, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            while isShown, !latch.isStopped {
-                let part = (ProcessInfo.processInfo.systemUptime - began) / Self.glideTime
-                guard part < 1 else { break }
-                let eased = 1 - pow(1 - part, 3)
-                place(CGPoint(x: start.x + (target.x - start.x) * eased, y: start.y + (target.y - start.y) * eased))
-                try? await Task.sleep(for: .milliseconds(8))
-            }
-        }
-        place(target)
-        for (panel, _) in panels { await panel.waitUntilShownAsIs() }
+        guard isShown, !latch.isStopped else { return }
+        let distance = hypot(target.x - tip.x, target.y - tip.y)
+        let mayGlide = distance > 2 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // Long ways take a little longer, but nobody should wait for the arrow.
+        let time = mayGlide ? min(0.12 + distance / 5000, 0.35) : 0
+        tip = target
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for sheet in sheets { sheet.glide(to: target, time: time) }
+        CATransaction.commit()
+        if time > 0 { _ = await latch.waitForStop(upTo: .milliseconds(Int(time * 1000))) }
     }
 
-    private func place(_ point: CGPoint) {
-        tip = CGPoint(x: point.x.rounded(), y: point.y.rounded())
-        for (panel, piece) in panels {
-            panel.setFrameOrigin(Screens.flipped(piece.offsetBy(dx: tip.x, dy: tip.y)).origin)
-        }
+    /// Shows that Tecc clicks where the arrow is.
+    func pulse() {
+        for sheet in sheets { sheet.pointer.pulse() }
     }
 
-    /// Draws its part of the whole picture.
-    private final class Piece: NSView {
-        private let piece: CGRect
+    private func sheet(on display: Display) -> Sheet {
+        let root = CALayer()
+        // Like the coordinates of `Display`, with y downwards.
+        root.isGeometryFlipped = true
+        let view = NSView(frame: CGRect(origin: .zero, size: display.frame.size))
+        view.layer = root
+        view.wantsLayer = true
+        let panel = QuietPanel(content: view)
+        panel.ignoresMouseEvents = true
+        panel.hasShadow = false
+        // Above menus too, as Tecc uses those.
+        panel.level = .screenSaver
+        panel.collectionBehavior.formUnion([.stationary, .ignoresCycle])
+        panel.setFrame(Screens.flipped(display.frame), display: false)
+        let pointer = PointerLayer(scale: max(panel.backingScaleFactor, 2))
+        root.addSublayer(pointer)
+        let sheet = Sheet(panel: panel, pointer: pointer, display: display)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sheet.glide(to: tip, time: 0)
+        CATransaction.commit()
+        return sheet
+    }
+}
 
-        init(_ piece: CGRect) {
-            self.piece = piece
-            super.init(frame: CGRect(origin: .zero, size: piece.size))
-        }
+extension AgentCursor.Sheet {
+    @MainActor fileprivate func glide(to target: CGPoint, time: Double) {
+        let end = CGPoint(x: target.x - display.frame.minX, y: target.y - display.frame.minY)
+        // From where it is seen now, also in the middle of another glide.
+        let start = pointer.presentation()?.position ?? pointer.position
+        pointer.removeAnimation(forKey: "glide")
+        pointer.position = end
+        guard time > 0 else { return }
+        let glide = CABasicAnimation(keyPath: "position")
+        glide.fromValue = NSValue(point: start)
+        glide.toValue = NSValue(point: end)
+        glide.duration = time
+        glide.timingFunction = CAMediaTimingFunction(controlPoints: 0.35, 0.1, 0.15, 1)
+        pointer.add(glide, forKey: "glide")
+    }
+}
 
-        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+/// Hides the Mac's own pointer while Tecc's arrow is on the screen.
+///
+/// macOS lets only the front app do that, unless the window server is told
+/// otherwise with a private call. Where that call is missing the pointer just
+/// stays visible. macOS brings it back by itself when Tecc quits or crashes.
+@MainActor
+private enum HiddenPointer {
+    private typealias Connection = @convention(c) () -> Int32
+    private typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
 
-        override var isFlipped: Bool { true }
+    private static var isHidden = false
+    private static let isAllowed: Bool = {
+        let everywhere = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let connection = dlsym(everywhere, "_CGSDefaultConnection"),
+              let setProperty = dlsym(everywhere, "CGSSetConnectionProperty") else { return false }
+        let own = unsafeBitCast(connection, to: Connection.self)()
+        let set = unsafeBitCast(setProperty, to: SetProperty.self)
+        return set(own, own, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
+    }()
 
-        override func draw(_ dirtyRect: NSRect) {
-            guard let context = NSGraphicsContext.current?.cgContext else { return }
-            context.translateBy(x: -piece.minX, y: -piece.minY)
-            AgentCursor.draw(in: context)
-        }
+    static func hide() {
+        guard !isHidden, isAllowed else { return }
+        isHidden = CGDisplayHideCursor(CGMainDisplayID()) == .success
     }
 
-    private static func draw(in context: CGContext) {
-        let shades = [0.95, 0.6, 0.2, 0].map { color.withAlphaComponent($0).cgColor }
-        if let glow = CGGradient(colorsSpace: nil, colors: shades as CFArray, locations: [0, 0.3, 0.7, 1]) {
-            let middle = CGPoint(x: frame.midX, y: frame.midY)
-            context.drawRadialGradient(
-                glow, startCenter: middle, startRadius: 0, endCenter: middle, endRadius: frame.width / 2, options: []
-            )
-        }
-        let arrow = CGMutablePath()
-        arrow.addLines(between: [
-            CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 46), CGPoint(x: 10.5, y: 36), CGPoint(x: 17.5, y: 52),
-            CGPoint(x: 25, y: 48.5), CGPoint(x: 18, y: 33), CGPoint(x: 32.5, y: 32.5),
-        ])
-        arrow.closeSubpath()
-        context.setLineJoin(.round)
-        context.setLineWidth(5)
-        context.addPath(arrow)
-        context.setStrokeColor(.white)
-        context.strokePath()
-        context.addPath(arrow)
-        context.setFillColor(color.cgColor)
-        context.fillPath()
+    static func show() {
+        guard isHidden else { return }
+        CGDisplayShowCursor(CGMainDisplayID())
+        isHidden = false
     }
 }

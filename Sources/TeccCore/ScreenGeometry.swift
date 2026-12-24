@@ -50,16 +50,6 @@ public enum ScreenGeometry {
             .max { $0.1.width * $0.1.height < $1.1.width * $1.1.height }
     }
 
-    /// Four rectangles that cover `frame` except for `gap`, which is inside it.
-    public static func pieces(of frame: CGRect, around gap: CGRect) -> [CGRect] {
-        [
-            CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: gap.minY - frame.minY),
-            CGRect(x: frame.minX, y: gap.maxY, width: frame.width, height: frame.maxY - gap.maxY),
-            CGRect(x: frame.minX, y: gap.minY, width: gap.minX - frame.minX, height: gap.height),
-            CGRect(x: gap.maxX, y: gap.minY, width: frame.maxX - gap.maxX, height: gap.height),
-        ]
-    }
-
     /// Between AppKit's coordinates, from the bottom left corner of the main
     /// display, and those of `Display`. Works both ways.
     public static func flipped(_ rect: CGRect, mainHeight: Double) -> CGRect {
