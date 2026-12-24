@@ -44,6 +44,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <string>NSApplication</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Tecc listens only while you hold Option-Space, to turn what you say into a request. The sound does not leave your Mac.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Tecc turns what you say into text on this Mac. The sound does not leave your Mac.</string>
 </dict>
 </plist>
 PLIST
