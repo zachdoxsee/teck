@@ -115,6 +115,8 @@ final class Assistant {
             // something done in that window.
             if NSApp.isActive, !setup.worksOnTecc { NSApp.hide(nil) }
         case .ending:
+            // Without any news it was stopped before it began.
+            if latest == nil { bar.update { $0.isEnding() } }
             bar.setSharing(false)
             if closesWhenEnded { bar.hide() }
         case .idle:

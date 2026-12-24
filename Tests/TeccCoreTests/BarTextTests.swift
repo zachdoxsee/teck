@@ -74,6 +74,15 @@ struct BarTextTests {
         }
     }
 
+    @Test func itSaysThatItIsStillEnding() {
+        var text = BarText()
+        text.prepare()
+        text.isEnding()
+        #expect(text.status == "Still ending. If macOS is asking you something, answer that first.")
+        text.apply(.stopped(.button))
+        #expect(text.status == "Stopped.")
+    }
+
     @Test func aFailureIsShown() {
         var text = BarText()
         text.willAct("Something")

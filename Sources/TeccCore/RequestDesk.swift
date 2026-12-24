@@ -51,8 +51,9 @@ public final class RequestDesk {
     private let parts: Parts
     private let sleep: @Sendable (Duration) async throws -> Void
     private var work: Task<Void, Never>?
-    /// Stopped before the task began, when the latch does not count yet.
-    private var wasStopped = false
+    /// Why it was stopped before the task began, when the latch does not count yet.
+    private var stoppedEarly: StopReason?
+    private var wasStopped: Bool { stoppedEarly != nil }
 
     public convenience init(latch: StopLatch, parts: Parts) {
         self.init(latch: latch, parts: parts) { try await Task.sleep(for: $0) }
@@ -69,23 +70,25 @@ public final class RequestDesk {
     public func send(_ request: String) -> Bool {
         let request = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard phase == .idle, !request.isEmpty else { return false }
-        wasStopped = false
+        stoppedEarly = nil
         enter(.preparing)
         work = Task {
             await carryOut(request)
+            if let stoppedEarly { onProgress(.stopped(stoppedEarly)) }
             enter(.idle)
         }
         return true
     }
 
-    /// Ends the present request, also while it is only being prepared.
+    /// Ends the present request, also while it is only being prepared. That can
+    /// take a while, for example until the user has answered a question of
+    /// macOS, so `.stopped` comes only once it is over.
     public func stop(_ reason: StopReason) {
         switch phase {
         case .idle: return
         case .preparing:
-            guard !wasStopped else { return }
-            wasStopped = true
-            onProgress(.stopped(reason))
+            stoppedEarly = reason
+            enter(.ending)
             parts.cancelControl()
         case .running, .ending: break
         }

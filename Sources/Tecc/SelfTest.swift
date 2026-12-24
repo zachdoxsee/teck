@@ -291,7 +291,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     // MARK: - The window
 
     private func prepare() async throws {
-        let missing = Permissions.current().missing
+        let missing = Permissions.current().missingToStart
         guard missing.isEmpty else { throw Problem("Tecc is missing access: \(missing.joined(separator: ", "))") }
 
         field.delegate = self

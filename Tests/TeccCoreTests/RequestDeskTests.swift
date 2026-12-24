@@ -27,6 +27,7 @@ struct RequestDeskTests {
         var missing: [String] = []
         var controlError: (any Error)?
         var holdsControl = false
+        var holdsKey = false
         var isControlRunning = true
         var watchProblem: String?
         var isWatching = false
@@ -43,7 +44,11 @@ struct RequestDeskTests {
         init() {
             let ticks = ticks.stream
             desk = RequestDesk(latch: latch, parts: .init(
-                key: { [unowned self] in steps.append("key"); return key },
+                key: { [unowned self] in
+                    steps.append("key")
+                    while holdsKey { try? await Task.sleep(for: .milliseconds(1)) }
+                    return key
+                },
                 missingAccess: { [unowned self] in steps.append("access"); return missing },
                 control: { [unowned self] in
                     steps.append("control")
@@ -180,7 +185,6 @@ struct RequestDeskTests {
         desk.send("x")
         await until { world.steps.contains("control") }
         desk.stop(.button)
-        #expect(world.progress == [.stopped(.button)])
         #expect(!desk.send("y"))
         await untilIdle()
         #expect(world.steps.last == "cancel")
@@ -194,6 +198,24 @@ struct RequestDeskTests {
         await until { world.run != nil }
         world.run?.finish()
         await untilIdle()
+    }
+
+    /// An open question of macOS about the keychain cannot be taken back.
+    @Test func aStopIsNotCalledDoneWhileTheKeyIsStillBeingRead() async {
+        world.holdsKey = true
+        desk.send("x")
+        await until { world.steps.contains("key") }
+        desk.stop(.button)
+        desk.stop(.doubleEscape)
+        #expect(desk.phase == .ending)
+        #expect(world.progress.isEmpty)
+        #expect(!desk.send("y"))
+        world.holdsKey = false
+        await untilIdle()
+        #expect(world.progress == [.stopped(.button)])
+        #expect(world.phases == [.preparing, .ending, .idle])
+        #expect(!world.steps.contains("access"))
+        #expect(world.latch.isStopped)
     }
 
     @Test func aControllerThatHasJustEndedIsNotUsed() async {

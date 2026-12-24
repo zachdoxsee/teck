@@ -18,6 +18,11 @@ public struct BarText: Sendable, Equatable {
         status = "Getting ready…"
     }
 
+    /// Stopped while it was getting ready, but not at an end yet.
+    public mutating func isEnding() {
+        status = "Still ending. If macOS is asking you something, answer that first."
+    }
+
     public mutating func willAct(_ summary: String) {
         step = Self.start(of: summary)
         // What the model says after this is about the next thing.
