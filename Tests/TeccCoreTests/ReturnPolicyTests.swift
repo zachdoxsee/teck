@@ -139,6 +139,19 @@ private let returns = [
         #expect(judge(action, in: finder, [field("report", "row")]) == .allow)
     }
 
+    /// Return saves there.
+    @Test(arguments: returns)
+    func dontSaveIsNotTheDefaultButton(action: MacAction) {
+        let sheet = control("", ref: "3", role: "sheet"), save = control("Save", ref: "4")
+        for name in ["Don't Save", "Don’t Save"] {
+            for other in [field("Save As"), field("Body", "textarea"), control("Cancel", focused: true)] {
+                #expect(judge(action, in: notes, [sheet, other, control(name, ref: "2"), save]) == .allow)
+                #expect(isAsk(judge(action, in: notes, [sheet, other, control(name, ref: "2"), control("Replace", ref: "5")])))
+            }
+            #expect(isAsk(judge(action, in: notes, [sheet, control(name, focused: true), save])))
+        }
+    }
+
     // MARK: - Setting a field's text
 
     @Test func aLineBreakThatIsSetFollowsTheFieldItIsSetIn() {

@@ -121,7 +121,7 @@ public struct RiskPolicy: Sendable {
             state.controls.filter { other in
                 guard other.enabled else { return false }
                 if isLinkOrButton(control), isBlank(control.name), isInside(other, control) {
-                    return isButton(control) || !isPartOfButton(other, within: control, in: state)
+                    return isButton(control) || !isPartOfAnother(other, within: control, in: state)
                 }
                 return !isButton(control) && !isField(control) && !isContainer(control)
                     && isLinkOrButton(other) && isInside(control, other)
@@ -137,9 +137,9 @@ public struct RiskPolicy: Sendable {
         }
     }
 
-    /// Whether it belongs to a button in this area, which a press on the area does not press.
-    private static func isPartOfButton(_ control: Control, within area: Control, in state: ScreenState) -> Bool {
-        state.controls.contains { isButton($0) && isInside($0, area) && !isInside(area, $0) && isInside(control, $0) }
+    /// Whether it belongs to a button, link or area in this area, which a press on the area does not press.
+    private static func isPartOfAnother(_ control: Control, within area: Control, in state: ScreenState) -> Bool {
+        state.controls.contains { isLinkOrButton($0) && isInside($0, area) && !isInside(area, $0) && isInside(control, $0) }
     }
 
     // MARK: - Keys and typing
@@ -164,7 +164,7 @@ public struct RiskPolicy: Sendable {
             if keys.isSuperset(of: ["cmd", "v"]) || keys.isSuperset(of: ["shift", "insert"]) {
                 return "\(shown(names)) in \(app) pastes text, which can run a command."
             }
-            if keys.contains("ctrl"), !harmlessWithControl.contains(where: { keys == ["ctrl", $0] }) {
+            if keys.contains("ctrl"), !harmlessWithControl.contains(where: { keys == $0.union(["ctrl"]) }) {
                 return "\(shown(names)) in \(app) can run a command."
             }
             if presses.contains("return") { return "Return in \(app) can run a command." }
@@ -213,11 +213,15 @@ public struct RiskPolicy: Sendable {
     }
 
     /// The risky button that Return may press although it is not selected. In a
-    /// text area it only does so in a question over it.
+    /// text area it only does so in a question over it. "Don't Save" is never
+    /// the default, as Return saves there.
     private static func defaultButton(in state: ScreenState, selected: [Control]) -> Control? {
         if !selected.isEmpty, selected.allSatisfy({ $0.role == "textarea" }),
            !state.controls.contains(where: { ["sheet", "dialog"].contains($0.role) }) { return nil }
-        return state.controls.first { $0.enabled && $0.role == "button" && hasRiskyName($0, among: []) }
+        return state.controls.first {
+            $0.enabled && $0.role == "button" && hasRiskyName($0, among: [])
+                && matches(in: $0.name, of: riskyNames) != [words("don't save")]
+        }
     }
 
     // MARK: - Points
@@ -412,28 +416,42 @@ public struct RiskPolicy: Sendable {
         "clear history", "don't save", "move to bin",
     ].map { words($0) }
 
-    /// Names that start like this only open something, or say what is not done.
-    private static func startsHarmless(_ name: String) -> Bool {
+    /// Names such as "New post" and "Don't Delete" only open something, or say
+    /// what is not done. Not when more follows, as in "New order: buy now".
+    private static func isHarmlessTitle(_ name: String) -> Bool {
         let name = name.lowercased().replacing("’", with: "'")
-        return ["new ", "find "].contains(where: name.hasPrefix) || (name.hasPrefix("don't ") && !name.hasPrefix("don't save"))
+        if ["find and ", "find & "].contains(where: name.hasPrefix) {
+            return ["find and replace", "find & replace"].contains { name == $0 || name == $0 + "…" }
+        }
+        guard ["new ", "find ", "don't "].contains(where: name.hasPrefix), !name.hasPrefix("don't save"),
+              !name.contains(where: { ":;,|·—".contains($0) }), !name.contains(" - ") else { return false }
+        return !["all", "now"].contains(words(visible(name)).last)
     }
 
     /// Whether the name says that a press does something risky. The longer the
     /// name of anything but a button, the more likely it is only a title.
     private static func hasRiskyName(_ control: Control, among parts: [Control]) -> Bool {
-        guard !isField(control), !startsHarmless(control.name),
+        guard !isField(control), !isHarmlessTitle(control.name),
               !matches(in: control.name, of: riskyNames).isEmpty else { return false }
         let around = [control] + parts.filter { isLinkOrButton($0) && isInside(control, $0) }
         if around.contains(where: isButton) { return true }
         let mostWords = around.contains(where: isLinkOrButton) ? 3 : 2
-        // Split like the risky names, so that "how-to-delete.pdf" is not one word.
-        return words(visible(control.name)).count <= mostWords
+        return wordCount(control.name) <= mostWords
+    }
+
+    /// Split like the risky names, so that "how-to-delete.pdf" is not one word.
+    /// Without prices and other numbers that stand alone, and the "s" of "Bob's".
+    private static func wordCount(_ name: String) -> Int {
+        let number = #"(?<![\p{L}\p{N}_./-])\d+([.,']\d+)*"#, possessive = #"(?<=\p{L})['’]s\b"#
+        return words(visible(name).replacingOccurrences(
+            of: "\(number)|\(possessive)", with: " ", options: [.regularExpression, .caseInsensitive]
+        )).count
     }
 
     /// Whether it is a button on a website that is only called "Comment". In
     /// other apps that opens a note, and a longer name only shows the comments.
     private static func postsComment(_ control: Control, among parts: [Control], in state: ScreenState) -> Bool {
-        words(visible(control.name)) == ["comment"]
+        control.role != "image" && words(visible(control.name)) == ["comment"]
             && ([control] + parts).contains { $0.role == "button" && ($0 == control || isInside(control, $0)) }
             && (browsers.contains(state.bundleID) || webAppPrefixes.contains(where: state.bundleID.hasPrefix))
     }
@@ -540,7 +558,9 @@ public struct RiskPolicy: Sendable {
     /// The only keys that need no question with Control in a terminal: they stop
     /// a command, move within the line, cut text, clear the screen, or go to
     /// another tab or space. A shell can bind any other to run a command.
-    private static let harmlessWithControl = ["c", "a", "e", "u", "k", "w", "l", "tab", "left", "right", "up", "down"]
+    private static let harmlessWithControl: [Set<String>] = [
+        ["c"], ["a"], ["e"], ["u"], ["k"], ["w"], ["l"], ["tab"], ["shift", "tab"], ["left"], ["right"], ["up"], ["down"],
+    ]
 
     /// A key combination as reasons show it, such as "Control-O". The names come
     /// from the model, so one that is not a plain word or character is quoted.

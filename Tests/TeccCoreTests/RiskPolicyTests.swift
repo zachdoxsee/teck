@@ -75,6 +75,10 @@ private let password = control("Password", role: "textbox", protected: true, foc
     "Overwrite", "Subscribe", "Book now", "Donate", "send", "SEND", "Send…", "Buy  Now", "Move and Replace",
     "Delete all of the selected messages", "Clear History", "Clear History…", "Don't Save", "Don’t Save", "Move to Bin",
     "Renew and pay", "Newsletter: subscribe",
+    // More than the start of a title.
+    "New order: buy now", "New order, pay", "New order - pay", "New order — pay", "New | Post", "New order · Buy", "New; send",
+    "New order pay now", "Don't miss out: subscribe", "Don't wait, buy", "Don't Replace All", "Find & Replace All",
+    "Find and Replace All", "Find and delete", "Find & Remove…", "Find duplicates; delete",
 ])
 func aButtonWithARiskyNameAsks(name: String) {
     for role in ["button", "menu_item", "menu_button", "checkbox", "switch"] { #expect(asks(control(name, role: role))) }
@@ -84,6 +88,7 @@ func aButtonWithARiskyNameAsks(name: String) {
     "Continue", "Next", "Sign in", "Log in", "OK", "Save", "Done", "Search", "Bold", "Checkout", "Check out", "Add to cart",
     "Sender details", "Postpone", "Payee", "Deleted items", "Buyer", "Order history", "Trash", "Unsubscribe",
     "Reply", "Reply all", "New post", "New Transfer…", "Don't Delete", "Don’t send", "Find and Replace…", "Find a post",
+    "Find & Replace", "Find & Replace…", "Find and Replace", "New post-launch report",
     "Clear", "History", "Comments", "Add a comment",
 ])
 func aButtonWithAnotherNameIsAllowed(name: String) {
@@ -99,6 +104,11 @@ func aButtonWithAnotherNameIsAllowed(name: String) {
     // Words end at every sign, as when they are compared with the risky ones.
     ("cell", "how-to-delete-account.pdf", false), ("row", "post-launch-feedback", false), ("text", "how_to_delete_it", false),
     ("link", "post-launch-feedback-2027", false), ("link", "example.com/how-to-remove-stains", false),
+    // The price does not make it a title, nor does the "s" of a name.
+    ("link", "Pay $1,299.00", true), ("link", "Buy for $9.99", true), ("link", "Buy it for 1.299,00 €", true),
+    ("text", "Pay $12.50", true), ("cell", "Pay $12.50", true), ("cell", "Pay €1 299,50", true), ("text", "Pay US$5", true),
+    ("link", "Delete Bob's post", true), ("link", "Delete Bob’s post", true), ("text", "Delete Bob's post", false),
+    ("link", "Why Bob's posts pay $5", false), ("text", "How to pay $12.50", false), ("cell", "delete-old-2.pdf", false),
     ("cell", "delete-me", true), ("link", "Buy-it-now", true), ("link", "New post", false), ("link", "Don't Save", true),
     ("textbox", "Send", false), ("textarea", "Reply or post", false), ("combobox", "Delete after", false),
     ("group", "Delete", false), ("window", "Delete", false), ("toolbar", "Delete", false),
@@ -110,6 +120,7 @@ func onlyShortNamesOfOtherControlsAsk(role: String, name: String, expected: Bool
 @Test func anAreaThatCanBePressedCountsLikeALink() {
     #expect(asks(control("Place your order", role: "group", actions: ["press"])))
     #expect(!asks(control("How to delete an account", role: "group", actions: ["press"])))
+    for name in ["Pay $1,299.00", "Buy for $9.99"] { #expect(asks(control(name, role: "group", actions: ["press"]))) }
 }
 
 @Test func aCommentButtonAsksOnWebsitesOnly() {
@@ -119,6 +130,9 @@ func onlyShortNamesOfOtherControlsAsk(role: String, name: String, expected: Bool
     #expect(!asks(control("Comment", role: "text")))
     let blank = control("", bounds: around), text = control("Comment", ref: "2", role: "text", bounds: close)
     #expect(isAsk(judge(.click(point), in: safari, controls: [blank, text])))
+    let icon = control("Comment", ref: "2", role: "image", bounds: close)
+    #expect(judge(.click(point), in: safari, controls: [blank, icon]) == .allow)
+    #expect(isAsk(judge(.click(point), in: safari, controls: [control("Comment", bounds: around), icon])))
     #expect(isAsk(judge(.key(["space"]), in: safari, controls: [control("Comment", focused: true)])))
 }
 
@@ -176,7 +190,7 @@ func pressingAnythingInsideASendButtonAsks(inner: (role: String, name: String)) 
     #expect(judge(.press(ref: "1"), target: control("Bold", bounds: around), controls: [text]) == .allow)
 }
 
-/// But not that of a button in it, which another click presses.
+/// But not that of a button, link or area in it, which another click presses.
 @Test(arguments: ["link", "group"])
 func theTextInALinkOrAreaWithoutANameCounts(role: String) {
     let blank = control("", role: role, bounds: around, actions: ["press"])
@@ -189,7 +203,13 @@ func theTextInALinkOrAreaWithoutANameCounts(role: String) {
     #expect(asks(control("Place your order", ref: "2", role: "text", bounds: far)))
     #expect(asks(control("Delete", ref: "2", role: "image", bounds: far)))
     #expect(!asks(control("How to delete an account", ref: "2", role: "text", bounds: far)))
-    #expect(!asks(control("Delete", ref: "2", bounds: far), control("Delete", ref: "3", role: "text", bounds: far)))
+    let open = control("Open", ref: "4", role: "text", bounds: close)
+    for (inner, actions) in [("button", []), ("link", []), ("group", ["press"])] as [(String, Set<String>)] {
+        for name in ["Remove", ""] {
+            let other = control(name, ref: "2", role: inner, bounds: far, actions: actions)
+            #expect(!asks(open, other, control("Remove", ref: "3", role: "text", bounds: far)), "\(inner)")
+        }
+    }
 }
 
 @Test func whatIsAroundAButtonDoesNotCount() {
@@ -384,6 +404,7 @@ func harmlessKeysAreAllowedInTerminals(key: String) {
         #expect(judge(.key(keys), in: terminal, controls: [shell]) == .allow)
     }
     #expect(judge(.type("ls -l"), in: terminal, controls: [shell]) == .allow)
+    #expect(judge(.key(["ctrl", "shift", "tab"]), in: terminal, controls: [shell]) == .allow)
 }
 
 @Test(arguments: [
