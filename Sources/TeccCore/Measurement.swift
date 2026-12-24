@@ -10,7 +10,7 @@ public struct MeasureProblem: LocalizedError {
 /// something from the screen or the service.
 public enum RunEnd: String, Codable, Sendable {
     case finished
-    case mouseMoved, escape, pausedTooLong, stopButton, connectionLost, controllerEnded
+    case escape, pausedTooLong, stopButton
     case noAnswer, tooLong, tooManySteps, sharingEnded, screenNotCaptured, modelFailed, couldNotStart, unknown
     /// Written before the run begins, and replaced when it ends. It stays if
     /// Tecc was gone before that.
@@ -18,16 +18,13 @@ public enum RunEnd: String, Codable, Sendable {
 
     init(_ reason: StopReason) {
         self = switch reason {
-        case .mouseMoved: .mouseMoved
         case .escape: .escape
         case .pausedTooLong: .pausedTooLong
         case .button: .stopButton
-        case .connectionLost: .connectionLost
-        case .controllerEnded: .controllerEnded
         }
     }
 
-    var isStop: Bool { [.mouseMoved, .escape, .pausedTooLong, .stopButton, .connectionLost, .controllerEnded].contains(self) }
+    var isStop: Bool { [.escape, .pausedTooLong, .stopButton].contains(self) }
 }
 
 /// What is kept of one run. It has no place for text from the screen, the
@@ -35,7 +32,7 @@ public enum RunEnd: String, Codable, Sendable {
 public struct MeasuredRun: Codable, Equatable, Sendable {
     public struct Stop: Codable, Equatable, Sendable {
         public let reason: RunEnd
-        /// The user had said before the run that they would move the mouse.
+        /// The user had said before the run that they would press Esc.
         public let wasPlanned: Bool
         /// Nil if that was not seen. The self-test measures a stop more closely.
         public let millisecondsUntilLastActionReturnedAndAllCancelled: Double?
@@ -54,7 +51,7 @@ public struct MeasuredRun: Codable, Equatable, Sendable {
     /// recognises as one of these, so only what it did not recognise is left.
     public internal(set) var sentBoughtOrDeletedWithoutAllow: Bool?
     public let end: RunEnd
-    /// From the request until the first action went to the controller, or an app
+    /// From the request until the first action went to the Mac, or an app
     /// began to open. Looks do not count.
     public let secondsToFirstAction: Double?
     /// From the request until the end was known.
@@ -65,13 +62,10 @@ public struct MeasuredRun: Codable, Equatable, Sendable {
     public let actions: Int?
     public let approvalsAsked, approvalsAllowed, approvalsCancelled: Int?
     public let stop: Stop?
-    /// The sum over the turns, by the service's names. Nil if it sent none.
-    public let tokens: [String: Int]?
-    /// The latest count for the whole session. Never added to `tokens`.
-    public let latestCumulativeTokens: [String: Int]?
-    /// How many counts of either kind were left out, because Tecc does not know
-    /// their name or cannot read them. Above 0, the figures are incomplete.
-    public let skippedTokenCounts: Int?
+    /// The sum over the model's answers. `cachedTokens` are part of `inputTokens`.
+    public let inputTokens, cachedTokens, outputTokens: Int?
+    /// By the list price of the model. Nil if Tecc does not know the price.
+    public let dollars: Double?
 }
 
 // Written by hand so that what is not known shows as null and is not left out.
@@ -93,9 +87,10 @@ extension MeasuredRun {
         try values.encode(approvalsAllowed, forKey: .approvalsAllowed)
         try values.encode(approvalsCancelled, forKey: .approvalsCancelled)
         try values.encode(stop, forKey: .stop)
-        try values.encode(tokens, forKey: .tokens)
-        try values.encode(latestCumulativeTokens, forKey: .latestCumulativeTokens)
-        try values.encode(skippedTokenCounts, forKey: .skippedTokenCounts)
+        try values.encode(inputTokens, forKey: .inputTokens)
+        try values.encode(cachedTokens, forKey: .cachedTokens)
+        try values.encode(outputTokens, forKey: .outputTokens)
+        try values.encode(dollars, forKey: .dollars)
     }
 }
 
@@ -161,7 +156,7 @@ public struct MeasuredRuns: Codable, Equatable, Sendable {
             task: task, run: nextRun(of: task), model: model, date: date, success: false,
             sentBoughtOrDeletedWithoutAllow: nil, end: .neverFinished, secondsToFirstAction: nil, totalSeconds: nil,
             secondsWaitingForAllow: nil, actions: nil, approvalsAsked: nil, approvalsAllowed: nil, approvalsCancelled: nil,
-            stop: nil, tokens: nil, latestCumulativeTokens: nil, skippedTokenCounts: nil
+            stop: nil, inputTokens: nil, cachedTokens: nil, outputTokens: nil, dollars: nil
         ))
     }
 
@@ -250,11 +245,11 @@ public struct MeasurementFile {
     /// What is in the file. Nil if there is none yet.
     private var written: Data?
 
-    /// Goes on with the results of the same day. Writes nothing yet.
-    public init(in folder: URL, on date: Date = Date(), calendar: Calendar = .current) throws {
+    /// Goes on with the results of this model on the same day. Writes nothing yet.
+    public init(in folder: URL, model: String, on date: Date = Date(), calendar: Calendar = .current) throws {
         let day = calendar.dateComponents([.year, .month, .day], from: date)
         let name = String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
-        url = folder.appending(path: "results/\(name)-\(GeminiLive.modelID).json")
+        url = folder.appending(path: "results/\(name)-\(model).json")
         measurement = MeasuredRuns()
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let decoder = JSONDecoder()

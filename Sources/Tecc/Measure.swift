@@ -37,7 +37,7 @@ final class Measure: NSObject, NSApplicationDelegate {
                 arguments: CommandLine.arguments, currentDirectory: URL(filePath: FileManager.default.currentDirectoryPath)
             )
             tasks = try MeasuredTask.load(from: folder)
-            file = try MeasurementFile(in: folder)
+            file = try MeasurementFile(in: folder, model: ComputerModelChoice.inUse.rawValue)
             testFolder = TestFolder(
                 home: URL(filePath: NSHomeDirectory()), measurement: file.measurement.id,
                 form: try Data(contentsOf: folder.appending(path: "form.html"))
@@ -147,7 +147,7 @@ final class Measure: NSObject, NSApplicationDelegate {
         do {
             // From here on the run is in the file, also if Tecc does not live to
             // see its end.
-            try file.change { $0.open(task: task.id, model: GeminiLive.modelID, date: Date()) }
+            try file.change { $0.open(task: task.id, model: ComputerModelChoice.inUse.rawValue, date: Date()) }
         } catch {
             try? file.change { $0.withdraw(task: task.id) }
             view.say(error.localizedDescription)
@@ -167,7 +167,7 @@ final class Measure: NSObject, NSApplicationDelegate {
             case .question: nil
             }
             let run = recorder.finish(
-                task: task.id, run: number, model: GeminiLive.modelID, date: Date(), isStopPlanned: isStopPlanned, success: success
+                task: task.id, run: number, model: ComputerModelChoice.inUse.rawValue, date: Date(), isStopPlanned: isStopPlanned, success: success
             )
             let counts = recorder.hasSession
             // The status is only shown, never kept.
@@ -333,7 +333,7 @@ private final class MeasureView: NSStackView, NSTextFieldDelegate {
     private let address = NSTextField(string: "")
     private let addressNote = NSTextField(wrappingLabelWithString: "Your address becomes part of the request and so goes to "
         + "Google. Tecc does not save it. Before you press Allow, check that nobody else is a recipient.")
-    private let plansStop = NSButton(checkboxWithTitle: "I will move the mouse during this run, to test the stop", target: nil, action: nil)
+    private let plansStop = NSButton(checkboxWithTitle: "I will press Esc during this run, to test the stop", target: nil, action: nil)
     private lazy var startButton = NSButton(title: "Start", target: self, action: #selector(startClicked))
     private let news = NSTextField(wrappingLabelWithString: "")
     /// Two places, so that a second click never lands on the other question.

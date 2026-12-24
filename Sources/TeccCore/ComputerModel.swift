@@ -125,6 +125,17 @@ public enum ComputerModelChoice: String, CaseIterable, Sendable {
     case carbon = "gemini-4-carbon"
     case helium = "gemini-helium"
 
+    /// A name after `--model` counts before the saved one.
+    public static func chosen(arguments: [String], saved: String?) -> Self {
+        named(in: arguments).flatMap(Self.init) ?? saved.flatMap(Self.init) ?? .carbon
+    }
+
+    /// What comes after `--model`, whether or not there is such a model. Nil without it.
+    public static func named(in arguments: [String]) -> String? {
+        guard let index = arguments.firstIndex(of: "--model") else { return nil }
+        return arguments.dropFirst(index + 1).first ?? ""
+    }
+
     /// Dollars per million tokens on the paid tier, from
     /// https://aistudio.google.com/docs/pricing in December 2026.
     public var prices: (input: Double, cached: Double, output: Double) {

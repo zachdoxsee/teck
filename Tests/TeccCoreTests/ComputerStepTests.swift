@@ -50,6 +50,7 @@ struct ComputerStepTests {
 
     @Test func otherSteps() throws {
         #expect(try read("open_app", #"{"name": " Notes "}"#) == .openApp("Notes"))
+        #expect(try read("answer", #"{"text": "It is 3 pm."}"#) == .answer("It is 3 pm."))
         #expect(try read("take_screenshot") == .screenshot)
         #expect(try read("wait") == .wait(1))
         #expect(try read("wait", #"{"seconds": 0.5}"#) == .wait(0.5))
@@ -89,7 +90,7 @@ struct ComputerStepTests {
 
     @Test(arguments: [
         "click", "double_click", "triple_click", "right_click", "middle_click", "move", "drag_and_drop", "scroll",
-        "type", "press_key", "hotkey", "open_app",
+        "type", "press_key", "hotkey", "open_app", "answer",
     ])
     func missingArgumentsAreExplained(name: String) {
         #expect(problem(name)?.isEmpty == false)
@@ -107,7 +108,7 @@ struct ComputerStepTests {
         ("wait", #"{"seconds": -1}"#), ("wait", #"{"seconds": "long"}"#),
         ("press_key", #"{"key": ""}"#), ("press_key", #"{"key": "warp"}"#), ("press_key", #"{"key": "\u0003"}"#),
         ("hotkey", #"{"keys": []}"#), ("hotkey", #"{"keys": ["cmd", ""]}"#), ("hotkey", #"{"keys": "cmd+"}"#),
-        ("hotkey", #"{"keys": [1]}"#), ("open_app", #"{"name": "  "}"#),
+        ("hotkey", #"{"keys": [1]}"#), ("open_app", #"{"name": "  "}"#), ("answer", #"{"text": " \n"}"#), ("answer", #"{"text": 3}"#),
         ("mouse_down", #"{"x": 1, "y": 1}"#), ("navigate", #"{"url": "https://example.com"}"#), ("", "{}"),
     ])
     func badCallsAreExplainedToTheModel(name: String, arguments: String) {

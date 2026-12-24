@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// One control in the front window.
+/// One control on the screen.
 public struct Control: Sendable, Equatable {
     public let ref, role, name: String
     public let actions: Set<String>
@@ -26,7 +26,7 @@ public struct Control: Sendable, Equatable {
     }
 }
 
-/// What was in front at one moment.
+/// What an action would have landed on at one moment.
 public struct ScreenState: Sendable {
     public let stateID, bundleID, appName, windowTitle: String
     public let controls: [Control]
@@ -48,9 +48,18 @@ public struct ScreenState: Sendable {
 }
 
 public enum MacAction: Sendable, Equatable {
-    case press(ref: String), setText(ref: String, text: String)
-    case click(CGPoint), type(String), key([String])
+    case click(CGPoint, ClickKind = .single), drag(from: CGPoint, to: CGPoint), move(CGPoint)
+    case type(String), key([String])
+    /// The amount is in pixels.
     case scroll(at: CGPoint, direction: ScrollDirection, amount: Int)
+
+    /// Where the pointer goes first. Nil for the keyboard.
+    public var start: CGPoint? {
+        switch self {
+        case .click(let point, _), .drag(let point, _), .move(let point), .scroll(let point, _, _): point
+        case .type, .key: nil
+        }
+    }
 }
 
 public enum ScrollDirection: String, Sendable { case up, down, left, right }
@@ -60,11 +69,16 @@ public enum ClickKind: Sendable, Equatable { case single, double, triple, right,
 
 public enum ActionOutcome: Sendable, Equatable { case done, refused(String), unknown }
 
-/// Looks at the front window and acts on it.
+/// Looks at what an action would land on, and carries it out.
 public protocol MacControl: Sendable {
-    /// Describes what the user would act on now: the front window, or the
-    /// dialog, sheet or popover that has the keyboard.
-    func look() async throws -> ScreenState
+    /// Describes what the action would land on now: what is under the point it
+    /// starts at, or what has the keyboard. Without an action, the latter.
+    ///
+    /// `controls` holds only what the action has to do with, parents before
+    /// their children: for a point the control there and what is around it up
+    /// to the first that can be pressed, for the keyboard the selected control
+    /// and the button that Return presses.
+    func look(for action: MacAction?) async throws -> ScreenState
 
     /// Carries out one action, at most once.
     ///

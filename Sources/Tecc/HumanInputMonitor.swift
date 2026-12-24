@@ -3,27 +3,29 @@ import Foundation
 import Synchronization
 import TeccCore
 
-/// Watches the real mouse and keyboard while a task runs, and stops the latch
-/// when the person takes over. It only listens: no event is changed or kept.
+/// Watches the real mouse and keyboard while a task runs, and tells `Takeover`
+/// when the person uses them. It only listens: no event is changed or kept.
 ///
 /// No task may start unless `start()` returned true.
 ///
-/// The latch's `onStop` runs on the thread that called `stop(_:)`, which for
-/// human input is the tap thread. It must be quick and must never wait for the
-/// main thread: `stop()` here blocks the main actor until the tap thread ends.
+/// `onChange` of `Takeover`, and `onStop` of the latch after Esc, run on the tap
+/// thread. They must be quick and must never wait for the main thread: `stop()`
+/// here blocks the main actor until the tap thread ends.
 /// `Task { @MainActor in ... }` is the safe way to reach the main actor.
 @MainActor
 final class HumanInputMonitor {
     private let latch: StopLatch
-    private let mouse: MousePause
+    private let takeover: Takeover
     private let controller: ControllerGroup
+    /// Where Tecc's bar is, in the coordinates of `Display`.
+    private let bar = BarPlace()
     private var tap: TapThread?
 
-    /// `mouse` says when moving the mouse does not count, which is only while
-    /// the user is asked for Allow. What `controller` posted never counts.
-    init(latch: StopLatch, mouse: MousePause, controller: ControllerGroup) {
+    /// What `controller` posted never counts, and neither do clicks on Tecc's
+    /// own windows.
+    init(latch: StopLatch, takeover: Takeover, controller: ControllerGroup) {
         self.latch = latch
-        self.mouse = mouse
+        self.takeover = takeover
         self.controller = controller
     }
 
@@ -47,7 +49,7 @@ final class HumanInputMonitor {
         // Without this access macOS may still create the tap, with the key
         // events silently removed. This only checks; it shows no prompt.
         guard CGPreflightListenEventAccess() else { return false }
-        tap = TapThread(latch: latch, mouse: mouse, controller: controller)
+        tap = TapThread(latch: latch, takeover: takeover, controller: controller, bar: bar)
         if isRunning { return true }
         stop()
         return false
@@ -57,7 +59,13 @@ final class HumanInputMonitor {
         tap?.stop()
         tap = nil
     }
+
+    /// Call it often while a task runs, as the bar moves. Nil when it is hidden.
+    func barIs(at frame: CGRect?) { bar.frame.withLock { $0 = frame ?? .null } }
 }
+
+/// The tap's thread cannot ask the bar itself.
+private final class BarPlace: Sendable { let frame = Mutex(CGRect.null) }
 
 /// One event tap, served by its own thread so that a busy app cannot delay it.
 private final class TapThread: Sendable {
@@ -77,11 +85,11 @@ private final class TapThread: Sendable {
     private let finished = DispatchSemaphore(value: 0)
 
     /// Returns when the tap is listening, or nil if it cannot be created.
-    init?(latch: StopLatch, mouse: MousePause, controller: ControllerGroup) {
+    init?(latch: StopLatch, takeover: Takeover, controller: ControllerGroup, bar: BarPlace) {
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [self] in
             defer { finished.signal() }
-            let handler = TapHandler(latch: latch, mouse: mouse, controller: controller)
+            let handler = TapHandler(latch: latch, takeover: takeover, controller: controller, bar: bar)
             // The handler must outlive the tap, which holds it unretained.
             withExtendedLifetime(handler) {
                 guard let port = handler.makePort() else {
@@ -126,21 +134,24 @@ private final class TapThread: Sendable {
 /// The tap's state. Only the tap's own thread touches it.
 private final class TapHandler {
     private static let escapeKeyCode: Int64 = 53
+    private static let moves: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+    private static let clicks: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 
     private let latch: StopLatch
-    private let mouse: MousePause
+    private let takeover: Takeover
     private let controller: ControllerGroup
-    private var detector = HumanInputDetector()
+    private let bar: BarPlace
     private var port: CFMachPort?
 
-    init(latch: StopLatch, mouse: MousePause, controller: ControllerGroup) {
+    init(latch: StopLatch, takeover: Takeover, controller: ControllerGroup, bar: BarPlace) {
         self.latch = latch
-        self.mouse = mouse
+        self.takeover = takeover
         self.controller = controller
+        self.bar = bar
     }
 
     func makePort() -> CFMachPort? {
-        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown]
+        let types = Self.moves + Self.clicks + [.scrollWheel, .keyDown]
         port = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
@@ -158,30 +169,56 @@ private final class TapHandler {
     }
 
     private func handle(_ type: CGEventType, _ event: CGEvent) {
-        let reason: StopReason?
-        switch type {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let port { CGEvent.tapEnable(tap: port, enable: true) }
             // Input may have been missed, so stop. There is no reason case for
             // this; .button is the plain "stop now" one.
-            reason = .button
-        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            latch.stop(.button)
+            return
+        }
+        // Tecc's own input is the most frequent here while it works.
+        guard !controller.posted(event.getIntegerValueField(.eventSourceUnixProcessID)) else { return }
+        let time = ProcessInfo.processInfo.systemUptime
+        switch type {
+        case _ where Self.moves.contains(type):
             let dx = event.getDoubleValueField(.mouseEventDeltaX), dy = event.getDoubleValueField(.mouseEventDeltaY)
-            let isFromController = controller.posted(event.getIntegerValueField(.eventSourceUnixProcessID))
-            let time = ProcessInfo.processInfo.systemUptime
-            guard mouse.counts(dx: dx, dy: dy, isFromController: isFromController, at: time) else { return }
-            reason = detector.mouse(dx: dx, dy: dy, isFromController: isFromController, at: time)
+            takeover.mouse(dx: dx, dy: dy, isFromController: false, at: time)
+        case _ where Self.clicks.contains(type):
+            if !isOnTecc(event.location) { takeover.userActs(isFromController: false, at: time) }
+        case .scrollWheel:
+            // A trackpad goes on by itself after a swipe, and says so. It also
+            // reports fingers that only rest on it.
+            let isMoving = [.scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2]
+                .contains { event.getIntegerValueField($0) != 0 }
+            guard isMoving, event.getIntegerValueField(.scrollWheelEventMomentumPhase) == 0,
+                  !isOnTecc(event.location) else { return }
+            takeover.userActs(isFromController: false, at: time)
         case .keyDown:
+            // A key that is held down from before the request is not a new one.
+            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
             // Nothing about any other key is kept.
-            guard event.getIntegerValueField(.keyboardEventKeycode) == Self.escapeKeyCode,
-                  event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
-            reason = detector.escape(
-                isFromController: controller.posted(event.getIntegerValueField(.eventSourceUnixProcessID)),
-                at: ProcessInfo.processInfo.systemUptime
-            )
+            if event.getIntegerValueField(.keyboardEventKeycode) == Self.escapeKeyCode {
+                takeover.escape(isFromController: false)
+            } else {
+                takeover.userActs(isFromController: false, at: time)
+            }
         default:
             return
         }
-        if let reason { latch.stop(reason) }
+    }
+
+    /// Whether a click there lands in one of Tecc's own windows.
+    private func isOnTecc(_ point: CGPoint) -> Bool {
+        if bar.frame.withLock({ $0.contains(point) }) { return true }
+        let own = getpid()
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        // Tecc's arrow lies over everything, but lets clicks through.
+        let top = (list as? [[String: Any]])?.first { window in
+            let isOwn = window[kCGWindowOwnerPID as String] as? pid_t == own
+            guard !isOwn || window[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary else { return false }
+            return CGRect(dictionaryRepresentation: bounds)?.contains(point) == true
+        }
+        return top?[kCGWindowOwnerPID as String] as? pid_t == own
     }
 }

@@ -8,15 +8,13 @@ private typealias Progress = TeccCore.Progress
 private final class CountingControl: MacControl {
     let cancels = Mutex(0)
     let isHeld = Mutex(false)
-    func look() async throws -> ScreenState { throw CancellationError() }
+    func look(for action: MacAction?) async throws -> ScreenState { throw CancellationError() }
     func perform(_ action: MacAction, in state: ScreenState) async -> ActionOutcome { .unknown }
     func cancelAll() async {
         cancels.withLock { $0 += 1 }
         while isHeld.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(1)) }
     }
 }
-
-private struct Broken: LocalizedError { var errorDescription: String? = "It broke." }
 
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
@@ -25,10 +23,7 @@ struct RequestDeskTests {
     private final class World {
         var key: String? = "k"
         var missing: [String] = []
-        var controlError: (any Error)?
-        var holdsControl = false
         var holdsKey = false
-        var isControlRunning = true
         var watchProblem: String?
         var isWatching = false
         var steps: [String] = []
@@ -50,18 +45,7 @@ struct RequestDeskTests {
                     return key
                 },
                 missingAccess: { [unowned self] in steps.append("access"); return missing },
-                control: { [unowned self] in
-                    steps.append("control")
-                    while holdsControl { try? await Task.sleep(for: .milliseconds(1)) }
-                    if let controlError { throw controlError }
-                    return control
-                },
-                cancelControl: { [unowned self] in
-                    steps.append("cancel")
-                    controlError = Broken()
-                    holdsControl = false
-                },
-                isControlRunning: { [unowned self] in isControlRunning },
+                control: control,
                 startWatching: { [unowned self] in
                     steps.append("watch")
                     isWatching = watchProblem == nil
@@ -69,7 +53,7 @@ struct RequestDeskTests {
                 },
                 isWatching: { [unowned self] in isWatching },
                 stopWatching: { [unowned self] in steps.append("unwatch"); isWatching = false },
-                run: { [unowned self] request, key, _ in
+                run: { [unowned self] request, key in
                     steps.append("run \(request) \(key)")
                     wasStoppedAtRun = latch.isStopped
                     let (stream, run) = AsyncStream.makeStream(of: Progress.self)
@@ -101,7 +85,7 @@ struct RequestDeskTests {
         world.latch.stop(.button)
         #expect(desk.send(" open it \n"))
         await until { world.run != nil }
-        #expect(world.steps == ["key", "access", "control", "watch", "run open it k"])
+        #expect(world.steps == ["key", "access", "watch", "run open it k"])
         #expect(world.wasStoppedAtRun == false)
         #expect(desk.phase == .running)
         world.run?.yield(.started)
@@ -117,7 +101,7 @@ struct RequestDeskTests {
 
     /// Closing the model and the sharing can take seconds, in which an action
     /// would go on.
-    @Test(arguments: [TeccCore.Progress.finished, .failed("It broke."), .stopped(.controllerEnded)])
+    @Test(arguments: [TeccCore.Progress.finished, .failed("It broke."), .stopped(.escape)])
     func whateverEndsItTheLastActionIsCancelledAtOnce(end: TeccCore.Progress) async {
         desk.send("x")
         await until { world.run != nil }
@@ -139,7 +123,7 @@ struct RequestDeskTests {
 
     /// A stop after this one is real, so nothing may be forgotten later.
     @Test func itSaysSoBeforeItReleasesTheLatch() async {
-        world.latch.stop(.connectionLost)
+        world.latch.stop(.escape)
         var wasStopped: [Bool] = []
         desk.onRelease = { [world] in wasStopped.append(world.latch.isStopped) }
         desk.send("x")
@@ -189,21 +173,7 @@ struct RequestDeskTests {
         desk.send("x")
         await untilIdle()
         #expect(failure == "Tecc is missing access: Accessibility, Screen Recording. Choose Request Access in the Tecc window.")
-        #expect(!world.steps.contains("control"))
-    }
-
-    @Test func aControllerThatDoesNotStartIsReported() async {
-        world.controlError = Broken()
-        desk.send("x")
-        await untilIdle()
-        #expect(failure == "It broke.")
         #expect(!world.steps.contains("watch"))
-        // And the next one can work.
-        world.controlError = nil
-        desk.send("x")
-        await until { world.run != nil }
-        world.run?.finish()
-        await untilIdle()
     }
 
     @Test func itDoesNotRunWhenTheUserCannotTakeOver() async {
@@ -213,27 +183,6 @@ struct RequestDeskTests {
         #expect(failure == "Tecc cannot tell when you take over, so it did not start. "
             + "Allow Tecc in System Settings, Privacy & Security, Input Monitoring.")
         #expect(world.run == nil)
-    }
-
-    @Test func aStopWhileItIsPreparedCountsAtOnce() async {
-        world.latch.stop(.button)
-        world.holdsControl = true
-        desk.send("x")
-        await until { world.steps.contains("control") }
-        desk.stop(.button)
-        #expect(!desk.send("y"))
-        await untilIdle()
-        #expect(world.steps.last == "cancel")
-        #expect(world.run == nil)
-        #expect(world.latch.isStopped)
-        #expect(world.progress == [.stopped(.button)])
-        #expect(!world.isWatching)
-        // It does not hold back the next one.
-        world.controlError = nil
-        desk.send("y")
-        await until { world.run != nil }
-        world.run?.finish()
-        await untilIdle()
     }
 
     /// An open question of macOS about the keychain cannot be taken back.
@@ -251,21 +200,14 @@ struct RequestDeskTests {
         #expect(world.progress == [.stopped(.button)])
         #expect(world.phases == [.preparing, .ending, .idle])
         #expect(!world.steps.contains("access"))
+        #expect(world.run == nil)
+        #expect(!world.isWatching)
         #expect(world.latch.isStopped)
-    }
-
-    @Test func aControllerThatHasJustEndedIsNotUsed() async {
-        world.isControlRunning = false
-        // As its end does.
-        world.latch.stop(.connectionLost)
-        desk.send("x")
-        await until { desk.phase == .idle || world.run != nil }
+        // It does not hold back the next one.
+        desk.send("y")
+        await until { world.run != nil }
         world.run?.finish()
         await untilIdle()
-        #expect(failure == "The controller ended while it was starting. Try again.")
-        #expect(world.run == nil)
-        #expect(world.latch.isStopped)
-        #expect(!world.isWatching)
     }
 
     @Test func aStopWhileItRunsStopsTheLatch() async {

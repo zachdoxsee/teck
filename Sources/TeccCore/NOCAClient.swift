@@ -3,72 +3,34 @@ import Foundation
 import Security
 import Synchronization
 
-/// Controls the Mac through a NOCA controller on this machine.
-///
-/// Every action is sent once and never again. Anything but a clear answer
-/// counts as `.unknown`.
-public final class NOCAClient: MacControl {
-    /// A look that actions may refer to.
-    private struct View {
-        let generation: Int
-        /// The window as the screen side of the controller knows it, for
-        /// screenshots. Nil when it could not be told apart from another one.
-        let windowID: String?
-    }
-
-    private struct State {
-        /// Changes at the start and end of each `cancelAll()`. A view from an
-        /// earlier generation is unusable.
-        var generation = 0
-        var cancelling = 0
-        var actionsInFlight = 0
-        /// `cancelAll()` gave up while an action was unanswered. Until the last
-        /// answer arrives, that action may still be happening.
-        var isWaitingForAnswer = false
-        var views: [String: View] = [:]
-        var viewOrder: [String] = []
-    }
-
-    private static let maximumViews = 32
-    private static let pieceLength = 40
-    /// How long the controller may take over one action, and how much longer
-    /// this side waits for its answer.
-    private static let actionDeadline = 10.0, answerMargin = 5.0
-    private static let cancelInterval = Duration.milliseconds(20)
-
+/// Looks at the front window through a NOCA controller on this machine, for
+/// when macOS itself says nothing about it. It has no way to act.
+public final class NOCAClient: Sendable {
     private let baseURL: URL
     private let token: String
     private let session: URLSession
     private let guardian: Guard
-    private let cancelLimit: Duration
-    /// For all of `look()`. The controller forgets a look after 30 seconds.
+    /// For all of `look()`. A request waits for it.
     private let lookLimit: Duration
-    /// Whether a password field, here or in another app, has macOS keep the
-    /// keyboard to itself.
-    private let isKeyboardProtected: @Sendable () async -> Bool
-    private let state = Mutex(State())
 
     /// `trustedCertificate` is the DER form of the only certificate accepted.
     public convenience init(
-        baseURL: URL, token: String, trustedCertificate: Data, session: URLSession = NOCAClient.makeSession(),
-        isKeyboardProtected: @escaping @Sendable () async -> Bool
+        baseURL: URL, token: String, trustedCertificate: Data, session: URLSession = NOCAClient.makeSession()
     ) {
         self.init(
             baseURL: baseURL, token: token, trustedCertificate: trustedCertificate,
-            session: session, cancelLimit: .seconds(5), lookLimit: .seconds(15), isKeyboardProtected: isKeyboardProtected
+            session: session, lookLimit: .milliseconds(1500)
         )
     }
 
     init(
         baseURL: URL, token: String, trustedCertificate: Data, session: URLSession,
-        cancelLimit: Duration, lookLimit: Duration, isKeyboardProtected: @escaping @Sendable () async -> Bool
+        lookLimit: Duration
     ) {
         self.baseURL = baseURL
         self.token = token
         self.session = session
-        self.cancelLimit = cancelLimit
         self.lookLimit = lookLimit
-        self.isKeyboardProtected = isKeyboardProtected
         guardian = Guard(pinned: trustedCertificate)
     }
 
@@ -93,10 +55,9 @@ public final class NOCAClient: MacControl {
     }
 
     public func look() async throws -> ScreenState {
-        let generation = state.withLock { $0.generation }
         let end = ContinuousClock.now + lookLimit
         return try await withThrowingTaskGroup(of: ScreenState.self) { group in
-            group.addTask { try await self.look(generation: generation, until: end) }
+            group.addTask { try await self.look(until: end) }
             group.addTask {
                 try await Task.sleep(until: end)
                 throw Failure(code: nil, message: "Looking at the screen took too long.")
@@ -106,23 +67,13 @@ public final class NOCAClient: MacControl {
         }
     }
 
-    private func look(generation: Int, until end: ContinuousClock.Instant) async throws -> ScreenState {
+    private func look(until end: ContinuousClock.Instant) async throws -> ScreenState {
         let list: RootList = try await get(
             "/accessibility/roots", ["include_transient": "true", "limit": "500"], timeout: Self.seconds(until: end)
         )
         let (seen, dialog) = try await front(in: list, until: end)
         let window = seen.window
 
-        // A shortened list could lack another window in the same place.
-        let windowID = list.truncated ? nil : Self.screenWindow(
-            pid: window.pid, bounds: (dialog.map(\.bounds) ?? window.bounds)?.rect,
-            title: dialog.map(\.control.name) ?? window.title, in: list.roots
-        )
-        let view = View(generation: generation, windowID: windowID)
-        state.withLock { state in
-            if state.views.updateValue(view, forKey: seen.stateID) == nil { state.viewOrder.append(seen.stateID) }
-            if state.viewOrder.count > Self.maximumViews { state.views[state.viewOrder.removeFirst()] = nil }
-        }
         let nodes = dialog.map { Self.subtree(of: $0, in: seen.nodes) } ?? seen.nodes
         return ScreenState(
             stateID: seen.stateID, bundleID: window.bundleID ?? "", appName: window.appName ?? "",
@@ -290,248 +241,11 @@ public final class NOCAClient: MacControl {
         }
     }
 
-    /// The controller lists each window twice, once for accessibility and once
-    /// for the screen, under unrelated IDs. Finds the second for the first. On
-    /// the screen, a sheet is a window too.
-    private static func screenWindow(pid: Int?, bounds: CGRect?, title: String?, in roots: [Root]) -> String? {
-        guard let pid, let bounds else { return nil }
-        let matches = roots.filter { root in
-            guard root.pid == pid, root.kind == "window", root.capabilities.contains("visual_action"),
-                  let other = root.bounds?.rect else { return false }
-            // The screen side rounds to whole points.
-            return abs(other.minX - bounds.minX) <= 1 && abs(other.minY - bounds.minY) <= 1
-                && abs(other.width - bounds.width) <= 1 && abs(other.height - bounds.height) <= 1
-        }
-        if matches.count == 1 { return matches[0].rootID }
-        let sameTitle = matches.filter { $0.title == title }
-        return sameTitle.count == 1 ? sameTitle[0].rootID : nil
-    }
-
-    // MARK: - Acting
-
-    public func perform(_ action: MacAction, in screen: ScreenState) async -> ActionOutcome {
-        // A state this client did not hand out counts as one from long ago.
-        let view = state.withLock { $0.views[screen.stateID] } ?? View(generation: -1, windowID: nil)
-        if let refusal = state.withLock({ Self.refusal(for: view, in: $0) }) { return refusal }
-
-        let isText = RiskPolicy.entersText(action)
-        switch action {
-        case .press(let ref):
-            return await submit(["action": "press", "target": ["ref": ref]], stateID: screen.stateID, view, isText: isText)
-        case .setText(let ref, let text):
-            guard let text = Self.typeable(text) else { return Self.controlCharacter }
-            return await submit(
-                ["action": "set_text", "target": ["ref": ref], "text": text], stateID: screen.stateID, view, isText: isText
-            )
-        case .click(let point):
-            guard let target = Self.target(point) else { return .refused("That is not a point on the screen.") }
-            return await submitWithScreenshot(["action": "click", "target": target], view, isText: isText)
-        case .scroll(let point, let direction, let amount):
-            guard let target = Self.target(point) else { return .refused("That is not a point on the screen.") }
-            return await submitWithScreenshot(
-                ["action": "scroll", "target": target, "direction": direction.rawValue, "amount": amount], view,
-                isText: isText
-            )
-        case .key(let names):
-            let keys = Self.controllerKeys(names)
-            guard let first = keys.first else { return .refused("There is no key to press.") }
-            let focused = ["focused": true]
-            return await submitWithScreenshot(
-                keys.count == 1
-                    ? ["action": "key_press", "target": focused, "key": first]
-                    : ["action": "hotkey", "target": focused, "keys": keys],
-                view, isText: isText
-            )
-        case .type(let text):
-            return await type(text, view)
-        }
-    }
-
-    /// Types in short pieces, so that little is left to type after a stop.
-    private func type(_ text: String, _ view: View) async -> ActionOutcome {
-        guard let text = Self.typeable(text) else { return Self.controlCharacter }
-        guard !text.isEmpty else { return .refused("There is no text to type.") }
-        var rest = Substring(text)
-        while !rest.isEmpty {
-            let isFirst = rest.startIndex == text.startIndex
-            let piece = rest.prefix(Self.pieceLength)
-            rest = rest.dropFirst(Self.pieceLength)
-            let outcome = await submitWithScreenshot(
-                ["action": "type_text", "target": ["focused": true], "text": String(piece)], view, isText: true
-            )
-            if case .refused = outcome, !isFirst { return .unknown }
-            guard outcome == .done else { return outcome }
-        }
-        return .done
-    }
-
-    private static let keyboardProtected = ActionOutcome.refused(
-        "Nothing was typed: a password field, or another app, is protecting the keyboard. "
-            + "The user may have to leave the password field, or that app."
-    )
-
-    private static let controlCharacter = ActionOutcome.refused("The text holds a control character.")
-
-    /// The text with one newline per line end, or nil if it holds any other
-    /// control character than newline and tab.
-    ///
-    /// The controller types control characters by pressing keys: Return for
-    /// each half of a Windows line end, but also Backspace and Escape, which
-    /// `RiskPolicy` would never see.
-    private static func typeable(_ text: String) -> String? {
-        // By code point: Swift takes "\r\n" for one character.
-        var result = String.UnicodeScalarView()
-        var previous: Unicode.Scalar?
-        for scalar in text.unicodeScalars {
-            if scalar == "\r" {
-                result.append("\n")
-            } else if scalar == "\n" || scalar == "\t" || scalar.properties.generalCategory != .control {
-                if !(scalar == "\n" && previous == "\r") { result.append(scalar) }
-            } else {
-                return nil
-            }
-            previous = scalar
-        }
-        return String(result)
-    }
-
-    private static func target(_ point: CGPoint) -> [String: Any]? {
-        guard point.x.isFinite, point.y.isFinite else { return nil }
-        return ["point": ["space": "desktop_px", "x": point.x, "y": point.y]]
-    }
-
-    /// The keys as `RiskPolicy` judged them and the approval showed them.
-    ///
-    /// The controller calls the Mac's delete key "backspace". Its "delete" is
-    /// the one that deletes forwards.
-    private static func controllerKeys(_ names: [String]) -> [String] {
-        RiskPolicy.pressed(names).map { key in
-            switch key {
-            case "delete": "backspace"
-            case "forward_delete": "delete"
-            default: key
-            }
-        }
-    }
-
-    /// Clicks, keys and scrolling must refer to a screenshot, which is how the
-    /// controller checks that the window has not moved or been covered.
-    private func submitWithScreenshot(_ action: [String: Any], _ view: View, isText: Bool) async -> ActionOutcome {
-        guard let windowID = view.windowID else {
-            return .refused("The front window cannot be told apart from another one.")
-        }
-        if let refusal = state.withLock({ Self.refusal(for: view, in: $0) }) { return refusal }
-        let shot: ScreenshotData
-        do {
-            shot = try await get("/screenshot/", ["root_id": windowID, "media_type": "image/jpeg"], timeout: 15)
-        } catch {
-            return .refused((error as? Failure)?.message ?? "The front window could not be captured.")
-        }
-        return await submit(action, stateID: shot.state.header.stateID, view, isText: isText)
-    }
-
-    /// Sends one action, once. `isText` if it puts text into a field.
-    private func submit(_ action: [String: Any], stateID: String, _ view: View, isText: Bool) async -> ActionOutcome {
-        let body: [String: Any] = [
-            "state_id": stateID, "idempotency_key": UUID().uuidString,
-            "deadline_ms": Int(Self.actionDeadline * 1000), "actions": [action],
-        ]
-        guard let request = try? makeRequest(
-            "POST", "/actions", body: body, timeout: Self.actionDeadline + Self.answerMargin
-        ) else { return .refused("The action could not be written down.") }
-
-        // As late as possible, because the focus can move to a password field at
-        // any time, also between two pieces of a text.
-        if isText, await isKeyboardProtected() { return Self.keyboardProtected }
-
-        // One step: after a cancelAll() has begun, nothing more gets past here,
-        // and whatever got past before is counted.
-        let refusal = state.withLock { state in
-            let refusal = Self.refusal(for: view, in: state)
-            if refusal == nil { state.actionsInFlight += 1 }
-            return refusal
-        }
-        if let refusal { return refusal }
-        // Its own task: if the caller's is cancelled, the controller still
-        // carries on, so this has to keep waiting and counting.
-        return await Task {
-            defer { state.withLock { Self.countAnswer(in: &$0) } }
-            do {
-                let result: ActionData = try await send(request)
-                return Self.outcome(of: result)
-            } catch let failure as Failure where Self.notSentCodes.contains(failure.code ?? "") {
-                return .refused(failure.message)
-            } catch {
-                return .unknown
-            }
-        }.value
-    }
-
-    /// Why nothing may be sent for this view now, or nil if it may.
-    private static func refusal(for view: View, in state: State) -> ActionOutcome? {
-        if state.isWaitingForAnswer { return .refused("An earlier action has not ended yet.") }
-        guard state.cancelling == 0, state.generation == view.generation else {
-            return .refused("The screen has to be looked at again first.")
-        }
-        return nil
-    }
-
-    private static func countAnswer(in state: inout State) {
-        state.actionsInFlight -= 1
-        guard state.isWaitingForAnswer, state.actionsInFlight == 0 else { return }
-        state.isWaitingForAnswer = false
-        // Looks taken in the meantime may show the Mac before the action ended.
-        state.generation += 1
-    }
-
-    private static func outcome(of data: ActionData) -> ActionOutcome {
-        guard data.results.count == 1 else { return .unknown }
-        let execution = data.results[0].execution
-        switch execution.status {
-        // With an error category, it was cut off part-way.
-        case "dispatched": return execution.nativeErrorCategory == nil ? .done : .unknown
-        case "refused", "not_dispatched", "not_run":
-            return .refused(data.results[0].error?.message ?? "The controller did not carry out the action.")
-        default: return .unknown
-        }
-    }
-
-    /// Errors the controller gives only before it touches the Mac. Others,
-    /// such as internal_error, can also mean that it lost track part-way.
-    private static let notSentCodes: Set<String> = [
-        "invalid_request", "invalid_target", "authentication_required", "invalid_bearer", "scope_required",
-        "policy_refused", "protected_target", "root_not_found", "state_not_found", "state_stale", "target_ambiguous",
-        "idempotency_conflict", "resource_conflict", "visual_target_stale", "visual_target_occluded",
-        "visual_geometry_changed", "visual_focus_precondition_failed", "target_gone", "state_expired",
-        "native_look_stale", "wrong_service_instance", "root_gone", "validation_error", "unsupported_capability",
-        "rate_limited", "resource_queue_full", "worker_busy", "resource_busy", "desktop_unavailable",
-        "worker_unavailable", "capture_unavailable", "request_too_large", "unsupported_media_type",
-    ]
-
     // MARK: - Stopping
 
+    /// Ends whatever the controller still does.
     public func cancelAll() async {
-        state.withLock { state in
-            state.cancelling += 1
-            state.generation += 1
-        }
-        // Its own task, so that cancelling the caller cannot cut it short.
-        await Task {
-            let clock = ContinuousClock()
-            let end = clock.now + cancelLimit
-            while true {
-                // A cancel that overtakes its action finds nothing to cancel,
-                // so one is not enough while an action is unanswered.
-                let _: CancelData? = try? await post("/actions/cancel", [:], timeout: 1)
-                if state.withLock({ $0.actionsInFlight }) == 0 || clock.now >= end { return }
-                try? await Task.sleep(for: Self.cancelInterval)
-            }
-        }.value
-        state.withLock { state in
-            state.cancelling -= 1
-            state.generation += 1
-            state.isWaitingForAnswer = state.actionsInFlight > 0
-        }
+        let _: CancelData? = try? await post("/actions/cancel", [:], timeout: 1)
     }
 
     // MARK: - Readiness
@@ -702,11 +416,6 @@ private struct ExpandData: Decodable {
     let page: Page
 }
 
-private struct ScreenshotData: Decodable {
-    struct State: Decodable { let header: Header }
-    let state: State
-}
-
 private struct Bounds: Decodable {
     let x, y, width, height: Double
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
@@ -762,16 +471,6 @@ private struct Root: Decodable {
     enum CodingKeys: String, CodingKey {
         case rootID = "root_id", kind, pid, title, appName = "app_name", bundleID = "bundle_id", bounds, active, focused, capabilities
     }
-}
-
-private struct ActionData: Decodable {
-    struct Execution: Decodable {
-        let status: String
-        let nativeErrorCategory: String?
-        enum CodingKeys: String, CodingKey { case status, nativeErrorCategory = "native_error_category" }
-    }
-    struct Result: Decodable { let execution: Execution; let error: NOCAClient.Failure? }
-    let results: [Result]
 }
 
 private struct CancelData: Decodable { let cancelled: Int }

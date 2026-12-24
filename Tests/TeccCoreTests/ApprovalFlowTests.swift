@@ -3,46 +3,6 @@ import Synchronization
 import Testing
 @testable import TeccCore
 
-struct MousePauseTests {
-    @Test func movementCountsUnlessTheUserIsAsked() {
-        let mouse = MousePause()
-        #expect(mouse.counts(dx: 9, dy: 0, isFromController: false, at: 1))
-        mouse.begin()
-        #expect(!mouse.counts(dx: 9, dy: 0, isFromController: false, at: 2))
-        mouse.end()
-        #expect(mouse.counts(dx: 9, dy: 0, isFromController: false, at: 2.1))
-    }
-
-    @Test func itEndsOnlyWhenTheMouseIsStill() {
-        let mouse = MousePause()
-        mouse.begin()
-        _ = mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10)
-        let wait = mouse.endIfStill(at: 10.1)
-        #expect(wait.map { abs($0 - 0.2) < 0.001 } == true)
-        #expect(!mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10.2))
-        #expect(mouse.endIfStill(at: 10.45) != nil)
-        #expect(mouse.endIfStill(at: 10.51) == nil)
-        #expect(mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10.52))
-    }
-
-    @Test func movesOfTheControllerAndOfNoDistanceAreNotTheUsers() {
-        let mouse = MousePause()
-        mouse.begin()
-        _ = mouse.counts(dx: 50, dy: 0, isFromController: true, at: 10)
-        _ = mouse.counts(dx: 0, dy: 0, isFromController: false, at: 10)
-        #expect(mouse.endIfStill(at: 10.01) == nil)
-    }
-
-    @Test func aMoveBeforeTheQuestionDoesNotMatter() {
-        let mouse = MousePause()
-        mouse.begin()
-        _ = mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10)
-        mouse.end()
-        mouse.begin()
-        #expect(mouse.endIfStill(at: 10.01) == nil)
-    }
-}
-
 struct ApprovalClickTests {
     @Test func earlyClicksDoNotCount() {
         #expect(!ApprovalClick.isInTime(pressed: 9.9, shown: 10))
@@ -105,19 +65,31 @@ struct ApprovalFlowTests {
     }
 
     private let card = FakeCard()
-    private let latch = StopLatch { _ in }
-    private let mouse = MousePause()
+    private let latch: StopLatch
+    private let takeover: Takeover
     private let time = Time()
     private let flow: ApprovalFlow
 
     init() {
+        latch = StopLatch { _ in }
+        takeover = Takeover(latch: latch) { _ in }
         flow = ApprovalFlow(
-            card: card, latch: latch, mouse: mouse, now: { [time] in time.now.withLock { $0 } },
+            card: card, latch: latch, takeover: takeover, now: { [time] in time.now.withLock { $0 } },
             sleep: { [time] in try await time.sleep($0) }
         )
     }
 
-    private var mouseCounts: Bool { mouse.counts(dx: 9, dy: 0, isFromController: false, at: 1) }
+    /// Whether moving the mouse takes the Mac from Tecc. Undone afterwards.
+    private var mouseCounts: Bool {
+        // Nothing counts while stopped, so that would hide the answer.
+        latch.resumeByUser()
+        let before = takeover.count
+        takeover.mouse(dx: 50, dy: 0, isFromController: false, at: 1)
+        guard takeover.count > before else { return false }
+        takeover.userActs(isFromController: false, at: 1)
+        takeover.goOn()
+        return true
+    }
 
     private func ask() async -> Task<Bool, Never> {
         let asked = Task { await flow.approve("Press “Send”") }
@@ -141,10 +113,11 @@ struct ApprovalFlowTests {
 
     @Test func itWaitsUntilTheMouseIsStill() async {
         let asked = await ask()
-        #expect(!mouse.counts(dx: 3, dy: 0, isFromController: false, at: 99.9))
+        takeover.mouse(dx: 3, dy: 0, isFromController: false, at: 99.9)
+        #expect(takeover.count == 0)
         // Moves once more while the flow waits.
-        time.onSleep.withLock { $0 = { [mouse] now in
-            if now < 100.25 { _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: now) }
+        time.onSleep.withLock { $0 = { [takeover] now in
+            if now < 100.25 { takeover.mouse(dx: 3, dy: 0, isFromController: false, at: now) }
         } }
         card.answer(true)
         #expect(await asked.value)
@@ -154,8 +127,8 @@ struct ApprovalFlowTests {
 
     @Test func aMouseThatNeverRestsIsANo() async {
         let asked = await ask()
-        _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: 100)
-        time.onSleep.withLock { $0 = { [mouse] in _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: $0) } }
+        takeover.mouse(dx: 3, dy: 0, isFromController: false, at: 100)
+        time.onSleep.withLock { $0 = { [takeover] in takeover.mouse(dx: 3, dy: 0, isFromController: false, at: $0) } }
         card.answer(true)
         #expect(await asked.value == false)
         let end = time.now.withLock { $0 }
@@ -181,7 +154,7 @@ struct ApprovalFlowTests {
 
     @Test func aStopWhileTheMouseComesToRestIsANo() async {
         let asked = await ask()
-        _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: 100)
+        takeover.mouse(dx: 3, dy: 0, isFromController: false, at: 100)
         time.onSleep.withLock { $0 = { [latch] _ in latch.stop(.button) } }
         card.answer(true)
         #expect(await asked.value == false)

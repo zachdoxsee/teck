@@ -2,13 +2,13 @@ import AppKit
 import Synchronization
 import TeccCore
 
-/// `Tecc --self-test`: works Tecc's own test windows through the real
-/// controller and prints which kinds of action arrived. Then a scripted model
+/// `Tecc --self-test`: works Tecc's own test windows with real mouse and
+/// keyboard events and prints which kinds of action arrived. Then a scripted model
 /// does the same with whole requests, through the bar, the gate and the images
 /// of the screen. These images do not leave the Mac.
 ///
 /// It only acts while its window is in front, and stops at the first problem.
-/// Leave the mouse alone meanwhile: moving it stops a request, as it should.
+/// Leave the mouse alone meanwhile: Tecc gives way to it, as it should.
 @MainActor
 final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private struct Problem: Error {
@@ -33,11 +33,12 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private nonisolated static let timeLimit = 120.0
     private nonisolated static let longestStop = 250.0
     private static let title = "Tecc Self-Test"
+    private static let bundleID = Bundle.main.bundleIdentifier ?? ""
     private static let pressName = "Press Here"
 
     private let script = Script()
     private lazy var assistant = Assistant(.init(
-        key: { "none" }, makeModel: { [script] _ in script.model.withLock { $0 } ?? ScriptedModel([], app: "", window: "") }, worksOnTecc: true
+        key: { "none" }, makeModel: { [script] _ in script.model.withLock { $0 } ?? ScriptedModel() }, worksOnTecc: true
     ))
     private let pressButton = NSButton(title: pressName, target: nil, action: nil)
     private let clickButton = NSButton(title: "Click Here", target: nil, action: nil)
@@ -50,8 +51,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var changes: [TimeInterval] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // On another thread, so that it also ends a test that hangs. The
-        // controller stops by itself once the app has gone.
+        // On another thread, so that it also ends a test that hangs.
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeLimit) {
             Self.report("stopped: it took longer than \(Int(Self.timeLimit)) seconds")
             _exit(1)
@@ -61,10 +61,12 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             var passed = false
             do {
                 try await prepare()
-                let client = try await assistant.startController()
+                // In the island around the camera, the bar would not have to move.
+                assistant.bar.mayUseIsland = false
+                let control = assistant.control
                 for (name, step) in steps {
                     do {
-                        try await step(client)
+                        try await step(control)
                         results.append(skipped.contains(name) ? "\(name) skipped" : "\(name) ok")
                     } catch {
                         results.append("\(name) failed: \(Self.describe(error))")
@@ -104,42 +106,41 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     // MARK: - Steps
 
-    private func press(_ client: any MacControl) async throws {
-        try await act(client, until: { self.presses == 1 }) { state in
-            let buttons = state.controls.filter { $0.name == Self.pressName && $0.actions.contains("press") }
-            guard buttons.count == 1 else { throw Problem("the button was not found in the window") }
-            return .press(ref: buttons[0].ref)
+    private func press(_ control: any MacControl) async throws {
+        let point = try center(of: pressButton)
+        // Also shows that Tecc reads the right names off the screen.
+        let state = try await control.look(for: .click(point))
+        guard let button = state.controls.last(where: { $0.actions.contains("press") }), button.name == Self.pressName else {
+            throw Problem("the button was not found in the window")
         }
+        try await act(control, .click(point)) { self.presses == 1 }
     }
 
-    private func type(_ client: any MacControl) async throws {
+    private func type(_ control: any MacControl) async throws {
         guard window?.makeFirstResponder(field) == true else { throw Problem("the field did not take the keyboard") }
-        try await act(client, until: { self.field.currentEditor()?.string == "hello" }) { _ in .type("hello") }
+        try await act(control, .type("hello")) { self.field.currentEditor()?.string == "hello" }
     }
 
-    private func click(_ client: any MacControl) async throws {
-        try await act(client, until: { self.clicks == 1 }) { _ in .click(try self.center(of: self.clickButton)) }
+    private func click(_ control: any MacControl) async throws {
+        try await act(control, .click(try center(of: clickButton))) { self.clicks == 1 }
     }
 
-    private func scroll(_ client: any MacControl) async throws {
+    private func scroll(_ control: any MacControl) async throws {
         let start = scrollView.contentView.bounds.minY
-        try await act(client, until: { self.scrollView.contentView.bounds.minY > start }) { _ in
-            .scroll(at: try self.center(of: self.scrollView), direction: .down, amount: 3)
+        try await act(control, .scroll(at: try center(of: scrollView), direction: .down, amount: 300)) {
+            self.scrollView.contentView.bounds.minY > start
         }
     }
 
     /// Looks, acts once, and waits for the window to show the effect.
-    private func act(
-        _ client: any MacControl, until happened: () -> Bool, choose: (ScreenState) throws -> MacAction
-    ) async throws {
+    private func act(_ control: any MacControl, _ action: MacAction, until happened: () -> Bool) async throws {
         try checkInFront()
-        let state = try await client.look()
-        guard state.bundleID == Bundle.main.bundleIdentifier, state.windowTitle == Self.title else {
-            throw Problem("the controller saw another window")
+        let state = try await control.look(for: action)
+        guard SelfTestChecks.isLook(state, atWindow: Self.title, of: Self.bundleID) else {
+            throw Problem("the look was at another window")
         }
-        let action = try choose(state)
         try checkInFront()
-        switch await client.perform(action, in: state) {
+        switch await control.perform(action, in: state) {
         case .done: break
         case .refused(let reason): throw Problem("refused, \(reason)")
         case .unknown: throw Problem("it is not known whether it happened")
@@ -171,7 +172,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     /// Has the scripted model click the target, and checks where the click arrived.
-    /// It also shows that what the controller sends does not stop a request.
+    /// It also shows that Tecc does not give way to its own events.
     private func request(_ target: Target, in window: NSWindow) async throws {
         self.window?.orderOut(nil)
         // With its indicator, since images of the screen are taken.
@@ -182,14 +183,15 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         guard let display = ScreenGeometry.display(
             showing: Screens.flipped(window.frame), in: Screens.displays()
         )?.frame else { throw Problem("there is no display") }
-        let model = ScriptedModel([
-            ("look", [:]),
-            ("click", [
-                "x": Int(((center.x - display.minX) / display.width * 1000).rounded()),
-                "y": Int(((center.y - display.minY) / display.height * 1000).rounded()),
-                "risky": false, "why": "The self-test clicks its target.",
-            ]),
-        ], app: NSRunningApplication.current.localizedName ?? "", window: window.title)
+        let click: ScriptedModel.Call = ("click", [
+            "x": Int(((center.x - display.minX) / display.width * 1000).rounded()),
+            "y": Int(((center.y - display.minY) / display.height * 1000).rounded()),
+        ])
+        let (control, title, bundleID) = (assistant.control, window.title, Self.bundleID)
+        let model = ScriptedModel([click]) {
+            guard let state = try? await control.look(for: nil) else { return false }
+            return SelfTestChecks.isLook(state, atWindow: title, of: bundleID)
+        }
         script.model.withLock { $0 = model }
         guard assistant.desk.send("Self-test") else { throw Problem("the request was not taken") }
         // The bar has given up the keyboard.
@@ -198,11 +200,11 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if let problem = model.problem { throw Problem(problem) }
         switch assistant.latest {
         case .finished: break
-        case .stopped(let reason): throw Problem("it was stopped (\(reason)); the mouse has to be left alone")
+        case .stopped(let reason): throw Problem("it was stopped (\(reason))")
         case .failed(let why): throw Problem(why)
         default: throw Problem("the request did not end")
         }
-        guard !assistant.latch.isStopped else { throw Problem("the controller's own events stopped it") }
+        guard !assistant.latch.isStopped else { throw Problem("Tecc's own events stopped it") }
         guard try await wait(for: { target.hit != nil }), let hit = target.hit else { throw Problem("no click arrived") }
         let distance = hypot(hit.x - center.x, hit.y - center.y)
         guard distance <= 4 else { throw Problem("the click was \(Int(distance.rounded())) points off") }
@@ -230,7 +232,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     private func isMagenta(at place: CGPoint, excluding excluded: Set<String>) async throws -> Bool {
         guard case .shot(let shot) = await ScreenCapture(excluded: ExcludedApps(excluded)).capture(),
-              let image = NSBitmapImageRep(data: shot.jpeg) else { throw Problem("there was no image of the screen") }
+              let image = NSBitmapImageRep(data: shot.jpeg() ?? Data()) else { throw Problem("there was no image of the screen") }
         let frame = shot.display.frame
         guard let color = image.colorAt(
             x: Int((place.x - frame.minX) / frame.width * Double(image.pixelsWide)),
@@ -241,18 +243,18 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     /// How long a long piece of typing goes on after a stop.
-    private func stop(_ client: any MacControl) async throws {
+    private func stop(_ control: any MacControl) async throws {
         window?.makeKeyAndOrderFront(nil)
         guard try await wait(for: { self.isInFront }), window?.makeFirstResponder(field) == true else {
             throw Problem("the field did not take the keyboard")
         }
-        let state = try await lookWhenReady(client)
+        let state = try await lookWhenReady(control)
         try checkInFront()
         let text = String(repeating: "stop test ", count: 500)
         changes = []
         assistant.latch.resumeByUser()
         let typing = Task.detached {
-            let outcome = await client.perform(.type(text), in: state)
+            let outcome = await control.perform(.type(text), in: state)
             return (outcome, ProcessInfo.processInfo.systemUptime)
         }
         guard try await wait(for: { !self.changes.isEmpty }) else {
@@ -276,14 +278,14 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     /// A window that has just come back cannot be used at once. Types a word
     /// until it is not refused, and reports how long that took.
-    private func lookWhenReady(_ client: any MacControl) async throws -> ScreenState {
+    private func lookWhenReady(_ control: any MacControl) async throws -> ScreenState {
         let start = ProcessInfo.processInfo.systemUptime
         var refusals = 0
         while true {
             try checkInFront()
-            let state = try await client.look()
+            let state = try await control.look(for: nil)
             try checkInFront()
-            let outcome = await client.perform(.type("ready"), in: state)
+            let outcome = await control.perform(.type("ready"), in: state)
             let elapsed = ProcessInfo.processInfo.systemUptime - start
             if outcome == .done {
                 guard try await wait(for: { self.field.currentEditor()?.string.hasSuffix("ready") == true }) else {
@@ -362,7 +364,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         guard isInFront else { throw Problem("Tecc's window is not in front") }
     }
 
-    /// The middle of a view, measured as the controller does: from the top
+    /// The middle of a view, measured as macOS does for events: from the top
     /// left corner of the main screen.
     private func center(of view: NSView) throws -> CGPoint {
         guard let window else { throw Problem("there is no window") }

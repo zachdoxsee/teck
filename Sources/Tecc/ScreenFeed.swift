@@ -7,13 +7,16 @@ import UniformTypeIdentifiers
 /// Takes the images that `FrameFeed` shares. They exist in memory only.
 struct ScreenCapture: Sendable {
     private static let longestEdge = 1280.0
-    private static let quality = 0.8
+    private static let quality = 0.6
 
     let excluded: ExcludedApps
 
     func makeFeed(willShare: @escaping @Sendable () async -> Void) -> FrameFeed {
         FrameFeed(capture: capture, displays: { Screens.displays() }, willShare: willShare)
     }
+
+    /// Of the small grey copy.
+    private static let small = (width: 64, height: 40)
 
     /// The display with the front window, without the excluded apps. Nothing
     /// if it is not certain which one that is.
@@ -22,8 +25,8 @@ struct ScreenCapture: Sendable {
         guard let display = ScreenGeometry.display(showing: Screens.frontWindow(), in: displays) else { return .nothing }
         let image = try? await image(of: display)
         guard Screens.displays() == displays else { return .nothing }
-        guard let image, let jpeg = Self.jpeg(image) else { return .failed }
-        return .shot(Shot(jpeg: jpeg, display: display, displays: displays))
+        guard let image, let thumbnail = Self.thumbnail(image) else { return .failed }
+        return .shot(Shot(thumbnail: thumbnail, display: display, displays: displays) { Self.jpeg(image) })
     }
 
     private func image(of display: Display) async throws -> CGImage? {
@@ -33,8 +36,8 @@ struct ScreenCapture: Sendable {
         // the list was made is left out, instead of slipping in.
         let apps = content.applications.filter { !excluded.contains($0.bundleIdentifier) }
         let filter = SCContentFilter(display: shown, including: apps, exceptingWindows: [])
-        // It could show the menus and status items of an excluded app.
-        filter.includeMenuBar = false
+        // The model has to see the menus to use them.
+        filter.includeMenuBar = true
 
         let scale = Double(filter.pointPixelScale)
         let size = ScreenGeometry.imageSize(
@@ -45,6 +48,20 @@ struct ScreenCapture: Sendable {
         configuration.width = Int(size.width)
         configuration.height = Int(size.height)
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+    }
+
+    private static func thumbnail(_ image: CGImage) -> [UInt8]? {
+        var points = [UInt8](repeating: 0, count: small.width * small.height)
+        let isDrawn = points.withUnsafeMutableBytes { memory in
+            guard let context = CGContext(
+                data: memory.baseAddress, width: small.width, height: small.height, bitsPerComponent: 8,
+                bytesPerRow: small.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+            return true
+        }
+        return isDrawn ? points : nil
     }
 
     private static func jpeg(_ image: CGImage) -> Data? {

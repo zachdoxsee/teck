@@ -1,4 +1,3 @@
-import Carbon
 import Darwin
 import Foundation
 import Security
@@ -139,9 +138,7 @@ final class ControllerProcess {
         launch.process = process
         group.set(leader: process.processIdentifier)
         return (NOCAClient(
-            baseURL: URL(string: "https://127.0.0.1:\(port)")!, token: token, trustedCertificate: certificate.der,
-            // It may only be called on the main thread.
-            isKeyboardProtected: { await MainActor.run { IsSecureEventInputEnabled() } }
+            baseURL: URL(string: "https://127.0.0.1:\(port)")!, token: token, trustedCertificate: certificate.der
         ), process)
     }
 

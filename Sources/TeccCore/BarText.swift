@@ -62,15 +62,19 @@ public struct BarText: Sendable, Equatable {
         case .doing, .needsAllow: break
         // This does not go through the gate.
         case .opening(let app): willAct("Opening \(app)")
-        case .finished:
-            line = ApprovalText.cleaned(said, limit: 4 * Self.longest).map { Self.start(of: $0, limit: Self.longestAnswer) } ?? ""
-            mode = line.isEmpty ? .done : .answer
+        case .answers(let text): showAnswer(text)
+        // The answer to a question is there already.
+        case .finished where mode == .answer: break
+        case .finished: showAnswer(said)
         case .failed(let why): (mode, line) = (.problem, Self.start(of: why))
         // The user did that, and knows it.
-        case .stopped(.connectionLost): (mode, line) = (.problem, "The connection was lost, so Tecc stopped halfway.")
-        case .stopped(.controllerEnded): (mode, line) = (.problem, "A part of Tecc closed, so it stopped halfway.")
         case .stopped: (mode, line) = (.asking, "")
         }
+    }
+
+    private mutating func showAnswer(_ text: String) {
+        line = ApprovalText.cleaned(text, limit: 4 * Self.longest).map { Self.start(of: $0, limit: Self.longestAnswer) } ?? ""
+        mode = line.isEmpty ? .done : .answer
     }
 
     private static let longestAnswer = 380

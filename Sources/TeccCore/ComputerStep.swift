@@ -20,11 +20,14 @@ public enum ComputerStep: Sendable, Equatable {
     case type(String, pressEnter: Bool)
     /// Keys to press together, by the names that `MacAction.key` takes.
     case key([String])
+    /// The answer to a question of the user, which ends the request.
+    case answer(String)
 }
 
 // The names and arguments follow https://aistudio.google.com/docs/computer-use
 extension ComputerStep {
     static let openAppName = "open_app"
+    static let answerName = "answer"
     private static let longestWait = 5.0
 
     /// Reads what the model asked for. Nothing is guessed: a step with anything
@@ -92,6 +95,11 @@ extension ComputerStep {
             let name = arguments.values.text("name")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !name.isEmpty else { throw UnreadableStep(message: "name has to be the name of an app.") }
             self = .openApp(name)
+        case Self.answerName:
+            guard let text = arguments.values.text("text"), ApprovalText.cleaned(text, limit: 1) != nil else {
+                throw UnreadableStep(message: "text has to be the answer.")
+            }
+            self = .answer(text)
         default:
             throw UnreadableStep(message: "There is no action \(ApprovalText.quoted(call.name) ?? "without a name").")
         }

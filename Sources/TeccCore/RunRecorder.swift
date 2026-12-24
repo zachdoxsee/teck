@@ -35,9 +35,7 @@ public final class RunRecorder: Sendable {
         var waited = 0.0
         var stop: (index: Int, reason: RunEnd, at: Double, cancelled: Double?)?
         var stops = 0
-        var tokens: [String: Int]?
-        var cumulative: [String: Int]?
-        var skipped = 0
+        var usage = ModelUsage()
 
         /// Not beyond the end of the run.
         func waited(until time: Double) -> Double {
@@ -53,7 +51,7 @@ public final class RunRecorder: Sendable {
     /// `now` is in seconds from any steady clock.
     init(now: @escaping @Sendable () -> Double) { self.now = now }
 
-    /// Whether a session with the model began, so that it could act. If not,
+    /// Whether the model answered, so that it could act. If not,
     /// the run says nothing about the model.
     public var hasSession: Bool { state.withLock(\.hasSession) }
 
@@ -76,7 +74,7 @@ public final class RunRecorder: Sendable {
             case .started:
                 state.hasStarted = true
                 return
-            case .says, .doing, .opening, .needsAllow: return
+            case .says, .answers, .doing, .opening, .needsAllow: return
             case .finished: state.end = .finished
             case .stopped(let reason): state.end = RunEnd(reason)
             // The text can come from outside, so it is only compared.
@@ -93,7 +91,7 @@ public final class RunRecorder: Sendable {
 
     // MARK: - Actions
 
-    /// Call it as an action goes to the controller or an app is opened.
+    /// Call it as an action goes to the Mac or an app is opened.
     public func actionBegins(opensApp: Bool = false) -> Mark {
         state.withLock { [now] state in
             state.actions.append(Action(began: now(), opensApp: opensApp))
@@ -162,25 +160,12 @@ public final class RunRecorder: Sendable {
 
     // MARK: - Tokens
 
-    /// Takes what `ModelEvent.usage` carries. Only `usage_update` counts one
-    /// turn. The others count the whole session, so adding them would count
-    /// twice: the latest of them is kept by itself.
-    public func used(_ usage: Data) {
-        guard let event = (try? JSONSerialization.jsonObject(with: usage)) as? [String: Any],
-              let counts = event["usage"] as? [String: Any] else {
-            state.withLock { $0.skipped += 1 }
-            return
-        }
-        let isOneTurn = event["event_type"] as? String == "usage_update"
-        let (found, skipped) = TokenCounts.find(in: counts)
+    /// Call it once for each answer of the model.
+    public func used(_ usage: ModelUsage) {
         state.withLock { state in
-            state.skipped += skipped
-            guard !found.isEmpty else { return }
-            if isOneTurn {
-                state.tokens = (state.tokens ?? [:]).merging(found, uniquingKeysWith: +)
-            } else {
-                state.cumulative = found
-            }
+            state.usage.input += usage.input
+            state.usage.cached += usage.cached
+            state.usage.output += usage.output
         }
     }
 
@@ -206,13 +191,13 @@ public final class RunRecorder: Sendable {
                     milliseconds = (last - seen.at) * 1000
                 }
                 stop = .init(
-                    reason: seen.reason, wasPlanned: isStopPlanned && seen.reason == .mouseMoved,
+                    reason: seen.reason, wasPlanned: isStopPlanned && seen.reason == .escape,
                     millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds, lastActionWasOpeningAnApp: openedLast
                 )
             } else if state.end.isStop {
                 // The latch was stopped already, so it did not say so again.
                 stop = .init(
-                    reason: state.end, wasPlanned: isStopPlanned && state.end == .mouseMoved,
+                    reason: state.end, wasPlanned: isStopPlanned && state.end == .escape,
                     millisecondsUntilLastActionReturnedAndAllCancelled: nil, lastActionWasOpeningAnApp: openedLast
                 )
             }
@@ -222,85 +207,16 @@ public final class RunRecorder: Sendable {
                 secondsToFirstAction: sent.map(\.began).min().map { $0 - state.began },
                 totalSeconds: ended - state.began, secondsWaitingForAllow: state.waited(until: ended), actions: sent.count,
                 approvalsAsked: state.asked, approvalsAllowed: state.allowed, approvalsCancelled: state.cancelled,
-                stop: stop, tokens: state.tokens, latestCumulativeTokens: state.cumulative,
-                skippedTokenCounts: state.skipped
+                stop: stop, inputTokens: state.usage.input, cachedTokens: state.usage.cached,
+                outputTokens: state.usage.output,
+                dollars: ComputerModelChoice(rawValue: model)?.cost(of: state.usage)
             )
         }
     }
 }
 
-/// Google does not document the names of the counts. So a name is kept if it is
-/// made of known words only: a name is text from outside too. What is left out is
-/// counted, so that a figure which is too low shows.
-private enum TokenCounts {
-    private static let words: Set<String> = [
-        "total", "input", "output", "prompt", "response", "candidates", "cached", "content", "tool", "use", "thought",
-        "thoughts", "thinking", "reasoning", "text", "audio", "image", "video", "document", "by", "modality", "details",
-        "token", "tokens", "count",
-    ]
-    private static let modalities: Set<String> = ["text", "audio", "image", "video", "document"]
-    /// Far above any real count, and far from where adding would overflow.
-    private static let most = 1_000_000_000_000
-
-    static func find(in object: [String: Any], under path: String = "") -> (found: [String: Int], skipped: Int) {
-        var found: [String: Int] = [:]
-        var skipped = 0
-        func add(_ inner: (found: [String: Int], skipped: Int)) {
-            found.merge(inner.found, uniquingKeysWith: +)
-            skipped += inner.skipped
-        }
-        for (name, value) in object {
-            guard let parts = known(name) else {
-                skipped += numbers(in: value)
-                continue
-            }
-            switch value {
-            case let inner as [String: Any]:
-                add(find(in: inner, under: path + name + "."))
-            case let list as [[String: Any]]:
-                for item in list {
-                    let modality = (item["modality"] as? String)?.lowercased()
-                    let kind = modality.map { modalities.contains($0) ? $0 : "other" }
-                    add(find(in: item, under: path + name + "." + (kind.map { $0 + "." } ?? "")))
-                }
-            case let number as NSNumber where parts.contains("tokens") || parts.contains("token"):
-                guard CFGetTypeID(number) != CFBooleanGetTypeID(), let count = Int(exactly: number.doubleValue),
-                      (0...most).contains(count) else { fallthrough }
-                found[path + name, default: 0] += count
-            default: skipped += numbers(in: value)
-            }
-        }
-        return (found, skipped)
-    }
-
-    /// How many numbers there are in it, also those written as text.
-    private static func numbers(in value: Any) -> Int {
-        switch value {
-        case let object as [String: Any]: object.values.reduce(0) { $0 + numbers(in: $1) }
-        case let list as [Any]: list.reduce(0) { $0 + numbers(in: $1) }
-        case let number as NSNumber: CFGetTypeID(number) == CFBooleanGetTypeID() ? 0 : 1
-        case let text as String: Double(text) == nil ? 0 : 1
-        default: 0
-        }
-    }
-
-    /// The words of a name like `total_tokens` or `totalTokens`, if all are known.
-    private static func known(_ name: String) -> [String]? {
-        var parts = [""]
-        for character in name {
-            if character == "_" {
-                parts.append("")
-            } else {
-                if character.isUppercase { parts.append("") }
-                parts[parts.count - 1] += character.lowercased()
-            }
-        }
-        return parts.allSatisfy(words.contains) ? parts : nil
-    }
-}
-
-/// Reports what is really handed to the controller. It belongs directly in front
-/// of the controller, behind every check.
+/// Reports what is really done on the Mac. It belongs directly in front of
+/// `NativeControl`, behind every check.
 public struct ObservedControl: MacControl {
     private let control: any MacControl
     private let recorder: RunRecorder
@@ -310,7 +226,7 @@ public struct ObservedControl: MacControl {
         self.recorder = recorder
     }
 
-    public func look() async throws -> ScreenState { try await control.look() }
+    public func look(for action: MacAction?) async throws -> ScreenState { try await control.look(for: action) }
     public func cancelAll() async { await control.cancelAll() }
 
     public func perform(_ action: MacAction, in state: ScreenState) async -> ActionOutcome {
@@ -323,28 +239,25 @@ public struct ObservedControl: MacControl {
     }
 }
 
-/// Reports when a session with the model has begun. Its functions stay with their
-/// caller, so that they pass everything on in the order of the calls.
-public struct ObservedModel: LiveModel {
-    private let model: any LiveModel
+/// Reports when the model has answered for the first time.
+public struct ObservedModel: ComputerModel {
+    private let model: any ComputerModel
     private let recorder: RunRecorder
 
-    public init(_ model: any LiveModel, recorder: RunRecorder) {
+    public init(_ model: any ComputerModel, recorder: RunRecorder) {
         self.model = model
         self.recorder = recorder
     }
 
-    public var events: AsyncStream<ModelEvent> { model.events }
-    nonisolated(nonsending) public func connect() async throws {
-        try await model.connect()
+    public func begin(_ request: String, picture: ModelPicture) async throws -> ModelTurn {
+        let turn = try await model.begin(request, picture: picture)
         recorder.sessionBegan()
+        return turn
     }
-    nonisolated(nonsending) public func send(text: String) async throws { try await model.send(text: text) }
-    nonisolated(nonsending) public func send(frame jpeg: Data) async throws { try await model.send(frame: jpeg) }
-    nonisolated(nonsending) public func send(result: String, isError: Bool, for call: ToolCall) async throws {
-        try await model.send(result: result, isError: isError, for: call)
+    public func reply(_ results: [CallResult], picture: ModelPicture) async throws -> ModelTurn {
+        try await model.reply(results, picture: picture)
     }
-    nonisolated(nonsending) public func close() async { await model.close() }
+    public func close() async { await model.close() }
 }
 
 /// Reports which button the user pressed. `ApprovalFlow` cannot tell, because

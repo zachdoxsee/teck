@@ -7,43 +7,53 @@ import Testing
 private let one = Display(id: 1, frame: CGRect(x: 0, y: 0, width: 1000, height: 500))
 private let two = Display(id: 2, frame: CGRect(x: -1000, y: 0, width: 1000, height: 500))
 
-/// Gives the shots it is told to, each when it is asked for.
+/// Gives the captures it is told to, and the last one again and again. Time
+/// passes only while the feed sleeps.
 private final class Camera: Sendable {
     struct State {
-        var shots: [Capture] = []
+        var captures: [Capture] = []
         var displays = [one, two]
         var asked = 0
-        var isHeld = false
-        var waiting: CheckedContinuation<Void, Never>?
-        var sleeps: [CheckedContinuation<Void, Never>] = []
+        var encoded = 0
         var shares = 0
+        var now = 100.0
+        var duringCapture: (@Sendable () async -> Void)?
     }
     let state = Mutex(State())
 
-    func shot(_ text: String, on display: Display = one) -> Shot {
-        Shot(jpeg: Data(text.utf8), display: display, displays: state.withLock { $0.displays })
+    /// `grey` is how bright the whole picture is.
+    func shot(_ text: String, grey: UInt8 = 0, on display: Display = one) -> Capture {
+        shot(text, Array(repeating: grey, count: 1000), on: display)
     }
-    func add(_ shots: Shot...) { state.withLock { $0.shots += shots.map(Capture.shot) } }
-    func add(_ captures: [Capture]) { state.withLock { $0.shots += captures } }
+    func shot(_ text: String, _ thumbnail: [UInt8], on display: Display = one) -> Capture {
+        .shot(Shot(thumbnail: thumbnail, display: display, displays: state.withLock { $0.displays }) {
+            self.state.withLock { $0.encoded += 1 }
+            return Data(text.utf8)
+        })
+    }
+    func add(_ captures: Capture...) { state.withLock { $0.captures = captures } }
     var asked: Int { state.withLock { $0.asked } }
-
-    func capture() async -> Capture {
-        let isHeld = state.withLock { $0.asked += 1; return $0.isHeld }
-        if isHeld { await withCheckedContinuation { wait in state.withLock { $0.waiting = wait } } }
-        return state.withLock { $0.shots.isEmpty ? .nothing : $0.shots.removeFirst() }
-    }
-    func letGo() { state.withLock { $0.isHeld = false; defer { $0.waiting = nil }; return $0.waiting }?.resume() }
-    /// Lets a second pass.
-    func tick() { state.withLock { defer { $0.sleeps = [] }; return $0.sleeps }.forEach { $0.resume() } }
+    var now: Double { state.withLock { $0.now } }
 
     func makeFeed(willShare: @escaping @Sendable () async -> Void = {}) -> FrameFeed {
-        FrameFeed(capture: { await self.capture() }, displays: { self.state.withLock { $0.displays } }, willShare: {
+        FrameFeed(capture: {
+            await self.state.withLock { $0.duringCapture }?()
+            return self.state.withLock { state in
+                state.asked += 1
+                return state.captures.count > 1 ? state.captures.removeFirst() : state.captures.first ?? .nothing
+            }
+        }, displays: { self.state.withLock { $0.displays } }, willShare: {
             self.state.withLock { $0.shares += 1 }
             await willShare()
-        }, sleep: { time in
-            #expect(time == .seconds(1))
-            await withCheckedContinuation { wait in self.state.withLock { $0.sleeps.append(wait) } }
+        }, now: { self.now }, sleep: { time in
+            try Task.checkCancellation()
+            self.state.withLock { $0.now += time / .seconds(1) }
         })
+    }
+    func started() async throws -> FrameFeed {
+        let feed = makeFeed()
+        try await feed.start()
+        return feed
     }
 }
 
@@ -51,144 +61,106 @@ private final class Camera: Sendable {
 struct FrameFeedTests {
     private let camera = Camera()
 
-    private func until(_ condition: () -> Bool) async {
-        let end = ContinuousClock.now + .seconds(5)
-        while !condition(), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(1)) }
-    }
-    private var isResting: Bool { camera.state.withLock { !$0.sleeps.isEmpty } }
-
-    @Test func itSharesOneFrameASecond() async throws {
-        camera.add(camera.shot("a"), camera.shot("b"))
-        let feed = camera.makeFeed()
-        var frames = try await feed.start().makeAsyncIterator()
-        #expect(try await frames.next() == Data("a".utf8))
+    @Test func aStillScreenIsSharedAfterTwoLooks() async throws {
+        camera.add(camera.shot("a"))
+        let feed = try await camera.started()
         #expect(camera.state.withLock { $0.shares } == 1)
-        await until { isResting }
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(camera.asked == 1)
-        camera.tick()
-        #expect(try await frames.next() == Data("b".utf8))
-        await feed.stop()
-        #expect(try await frames.next() == nil)
-        camera.tick()
+        #expect(camera.asked == 0)
+        #expect(try await feed.picture() == Data("a".utf8))
+        #expect(camera.asked == 2)
+        // Only the one that is shared.
+        #expect(camera.state.withLock { $0.encoded } == 1)
+        #expect(abs(camera.now - 100.24) < 0.001)
     }
 
-    @Test func aFailedCaptureSendsNothingAndTheNextOneIsTried() async throws {
-        camera.add([.failed, .shot(camera.shot("b"))])
-        let feed = camera.makeFeed()
-        var frames = try await feed.start().makeAsyncIterator()
-        await until { isResting && camera.asked == 1 }
-        #expect(await feed.desktopPoint(x: 1, y: 1) == nil)
-        camera.tick()
-        #expect(try await frames.next() == Data("b".utf8))
-        await feed.stop()
-        camera.tick()
+    @Test func itWaitsUntilNothingMoves() async throws {
+        camera.add(camera.shot("a"), camera.shot("b", grey: 60), camera.shot("c", grey: 120), camera.shot("d", grey: 120))
+        let feed = try await camera.started()
+        #expect(try await feed.picture() == Data("d".utf8))
+        #expect(camera.asked == 4)
     }
 
-    /// Lets the feed take one after the other. Ends when it has given up.
-    private func takeAll(_ captures: [Capture]) async throws -> (asked: Int, isOver: Bool) {
-        camera.add(captures)
-        let feed = camera.makeFeed()
-        let stream = try await feed.start()
-        let isOver = Mutex(false)
-        let reader = Task {
-            defer { isOver.withLock { $0 = true } }
-            for try await _ in stream {}
+    @Test func aScreenThatNeverRestsIsSharedAfterAWhile() async throws {
+        camera.state.withLock { [camera] state in
+            state.duringCapture = { camera.add(camera.shot("x", grey: UInt8(camera.asked % 2 * 200))) }
         }
-        for count in 1...captures.count {
-            await until { isResting && camera.asked == count }
-            // Also lets the end arrive.
-            try await Task.sleep(for: .milliseconds(5))
-            if isOver.withLock({ $0 }) { break }
-            if count < captures.count { camera.tick() }
-        }
-        let result = (camera.asked, isOver.withLock { $0 })
-        await feed.stop()
-        camera.tick()
-        if result.1 { await #expect(throws: (any Error).self) { try await reader.value } } else { try await reader.value }
-        return result
+        let feed = try await camera.started()
+        _ = try await feed.picture()
+        #expect(camera.now >= 101.2 && camera.now < 101.4)
     }
 
-    @Test func fiveFailuresInARowEndIt() async throws {
-        let result = try await takeAll(Array(repeating: .failed, count: 7))
-        #expect(result.asked == 5)
-        #expect(result.isOver)
+    /// A blinking cursor covers a few points, a menu more.
+    @Test(arguments: [(5, true), (6, false)])
+    func smallChangesDoNotCount(points: Int, isStill: Bool) async throws {
+        var changed = [UInt8](repeating: 0, count: 1000)
+        changed.replaceSubrange(0..<points, with: Array(repeating: 255, count: points))
+        camera.add(camera.shot("a"), camera.shot("b", changed), camera.shot("c", changed))
+        let feed = try await camera.started()
+        #expect(try await feed.picture() == Data((isStill ? "b" : "c").utf8))
     }
 
-    @Test func aCaptureThatWorksStartsTheCountAgain() async throws {
-        let four = Array(repeating: Capture.failed, count: 4)
-        let result = try await takeAll(four + [.shot(camera.shot("a"))] + four)
-        #expect(result.asked == 9)
-        #expect(!result.isOver)
+    @Test func anotherDisplayIsAChange() async throws {
+        camera.add(camera.shot("a"), camera.shot("b", on: two), camera.shot("c", on: two))
+        let feed = try await camera.started()
+        #expect(try await feed.picture() == Data("c".utf8))
     }
 
-    @Test func nothingToShowIsNoFailure() async throws {
-        let result = try await takeAll(Array(repeating: .nothing, count: 12))
-        #expect(!result.isOver)
+    @Test(arguments: [true, false])
+    func aCaptureThatFailsIsTriedAgain(isFailure: Bool) async throws {
+        let bad = isFailure ? Capture.failed : .nothing
+        camera.add(bad, camera.shot("a"), bad, camera.shot("a"), camera.shot("b"))
+        let feed = try await camera.started()
+        #expect(try await feed.picture() == Data("b".utf8))
+        #expect(camera.asked == 5)
     }
 
-    /// It says nothing about whether capturing works again.
-    @Test func nothingToShowDoesNotStartTheCountAgain() async throws {
-        let result = try await takeAll([.failed, .failed, .nothing, .failed, .failed, .nothing, .failed, .failed])
-        #expect(result.asked == 7)
-        #expect(result.isOver)
-    }
-
-    @Test func onlyTheNewestFrameWaits() async throws {
-        camera.add(camera.shot("a"), camera.shot("b"))
-        let feed = camera.makeFeed()
-        let stream = try await feed.start()
-        await until { isResting }
-        camera.tick()
-        await until { isResting && camera.asked == 2 }
-        var frames = stream.makeAsyncIterator()
-        #expect(try await frames.next() == Data("b".utf8))
-        await feed.stop()
-        camera.tick()
+    @Test(arguments: [true, false])
+    func withoutAPictureItGivesUp(isFailure: Bool) async throws {
+        camera.add(isFailure ? .failed : .nothing)
+        let feed = try await camera.started()
+        await #expect(throws: FrameFeed.CannotCapture.self) { try await feed.picture() }
+        #expect(camera.now >= 105 && camera.now < 105.3)
     }
 
     @Test func aCaptureThatEndsAfterTheStopIsNotShared() async throws {
-        camera.state.withLock { $0.isHeld = true }
         camera.add(camera.shot("late"))
-        let feed = camera.makeFeed()
-        var frames = try await feed.start().makeAsyncIterator()
-        await until { camera.state.withLock { $0.waiting != nil } }
-        // Does not wait for the capture.
-        await feed.stop()
-        await feed.stop()
-        camera.letGo()
-        #expect(try await frames.next() == nil)
+        let feed = try await camera.started()
+        camera.state.withLock { $0.duringCapture = { await feed.stop() } }
+        await #expect(throws: CancellationError.self) { try await feed.picture() }
+        #expect(camera.state.withLock { $0.encoded } == 0)
         #expect(await feed.desktopPoint(x: 1, y: 1) == nil)
-        camera.tick()
     }
 
-    @Test func pointsBelongToTheLatestFrame() async throws {
-        camera.add(camera.shot("a"), camera.shot("b", on: two))
-        let feed = camera.makeFeed()
+    @Test func pointsBelongToTheLatestPicture() async throws {
+        camera.add(camera.shot("a"))
+        let feed = try await camera.started()
         #expect(await feed.desktopPoint(x: 500, y: 500) == nil)
-        var frames = try await feed.start().makeAsyncIterator()
-        _ = try await frames.next()
+        _ = try await feed.picture()
         #expect(await feed.desktopPoint(x: 500, y: 500) == CGPoint(x: 500, y: 250))
-        await until { isResting }
-        camera.tick()
-        _ = try await frames.next()
+        camera.add(camera.shot("b", on: two))
+        _ = try await feed.picture()
         #expect(await feed.desktopPoint(x: 500, y: 500) == CGPoint(x: -500, y: 250))
         camera.state.withLock { $0.displays = [one] }
         #expect(await feed.desktopPoint(x: 500, y: 500) == nil)
-        await feed.stop()
-        camera.tick()
     }
 
     @Test func stoppedBeforeOrWhileItStartsItSharesNothing() async {
         let stopped = camera.makeFeed()
         await stopped.stop()
-        await #expect(throws: (any Error).self) { _ = try await stopped.start() }
+        await #expect(throws: (any Error).self) { try await stopped.start() }
         #expect(camera.state.withLock { $0.shares } == 0)
 
         let box = Mutex<FrameFeed?>(nil)
         let feed = camera.makeFeed(willShare: { await box.withLock { $0 }?.stop() })
         box.withLock { $0 = feed }
-        await #expect(throws: (any Error).self) { _ = try await feed.start() }
+        await #expect(throws: (any Error).self) { try await feed.start() }
+        await #expect(throws: (any Error).self) { try await feed.picture() }
+        #expect(camera.asked == 0)
+    }
+
+    @Test func beforeTheStartThereIsNoPicture() async {
+        let feed = camera.makeFeed()
+        await #expect(throws: (any Error).self) { try await feed.picture() }
         #expect(camera.asked == 0)
     }
 
@@ -196,9 +168,8 @@ struct FrameFeedTests {
         let feed = camera.makeFeed()
         let start = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            _ = try await feed.start()
+            try await feed.start()
         }
         await #expect(throws: (any Error).self) { try await start.value }
-        #expect(camera.asked == 0)
     }
 }

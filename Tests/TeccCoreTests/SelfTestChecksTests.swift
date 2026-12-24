@@ -2,22 +2,16 @@ import Testing
 @testable import TeccCore
 
 struct SelfTestChecksTests {
-    private func look(app: String, title: String) -> String {
-        NumberedLook(ScreenState(stateID: "1", bundleID: "b", appName: app, windowTitle: title, controls: [
-            Control(ref: "1", role: "button", name: "App: “Tecc”. Window: “Target”.", actions: [], bounds: nil,
-                    protected: false, enabled: true, focused: false),
-        ]), first: 1).text
-    }
-
     @Test func onlyALookAtTheTargetsWindowCounts() {
-        func isTarget(_ text: String) -> Bool { SelfTestChecks.isLook(text, atWindow: "Target", of: "Tecc") }
-        #expect(isTarget(look(app: "Tecc", title: "Target")))
-        #expect(!isTarget(look(app: "Mail", title: "Target")))
-        #expect(!isTarget(look(app: "Tecc", title: "Target 2")))
-        #expect(!isTarget(look(app: "Tecc", title: "")))
-        #expect(!isTarget(look(app: "Mail", title: "App: “Tecc”. Window: “Target”.")))
-        #expect(!isTarget("This app is off limits."))
-        #expect(!isTarget(""))
+        func isTarget(_ bundleID: String, _ title: String) -> Bool {
+            let state = ScreenState(stateID: "1", bundleID: bundleID, appName: "Tecc", windowTitle: title, controls: [])
+            return SelfTestChecks.isLook(state, atWindow: "Target", of: "local.tecc.app")
+        }
+        #expect(isTarget("local.tecc.app", "Target"))
+        #expect(!isTarget("com.apple.mail", "Target"))
+        #expect(!isTarget("local.tecc.app", "Target 2"))
+        #expect(!isTarget("local.tecc.app", ""))
+        #expect(!isTarget("", "Target"))
     }
 
     private func result(returned: Double, changes: [Double], outcome: ActionOutcome = .unknown) -> Double? {

@@ -9,31 +9,23 @@ public final class RequestDesk {
         var key: () async throws -> String?
         /// The names of macOS access that is missing.
         var missingAccess: () -> [String]
-        /// Starts the controller if it is not running.
-        var control: () async throws -> any MacControl
-        /// Ends a start of the controller that is under way.
-        var cancelControl: () -> Void
-        /// Whether the controller has not ended since.
-        var isControlRunning: () -> Bool
+        let control: any MacControl
         /// Begins to watch for the user taking over. Nil if that works, otherwise
         /// the name of the access that is missing for it.
         var startWatching: () -> String?
         var isWatching: () -> Bool
         var stopWatching: () -> Void
-        var run: (_ request: String, _ key: String, _ control: any MacControl) async -> AsyncStream<Progress>
+        var run: (_ request: String, _ key: String) async -> AsyncStream<Progress>
 
         public init(
             key: @escaping () async throws -> String?, missingAccess: @escaping () -> [String],
-            control: @escaping () async throws -> any MacControl, cancelControl: @escaping () -> Void,
-            isControlRunning: @escaping () -> Bool, startWatching: @escaping () -> String?,
+            control: any MacControl, startWatching: @escaping () -> String?,
             isWatching: @escaping () -> Bool, stopWatching: @escaping () -> Void,
-            run: @escaping (_ request: String, _ key: String, _ control: any MacControl) async -> AsyncStream<Progress>
+            run: @escaping (_ request: String, _ key: String) async -> AsyncStream<Progress>
         ) {
             self.key = key
             self.missingAccess = missingAccess
             self.control = control
-            self.cancelControl = cancelControl
-            self.isControlRunning = isControlRunning
             self.startWatching = startWatching
             self.isWatching = isWatching
             self.stopWatching = stopWatching
@@ -91,7 +83,6 @@ public final class RequestDesk {
         case .preparing:
             stoppedEarly = reason
             enter(.ending)
-            parts.cancelControl()
         case .running, .ending: break
         }
         latch.stop(reason)
@@ -121,7 +112,7 @@ public final class RequestDesk {
     private struct Missing: LocalizedError { let errorDescription: String? }
 
     private func carryOut(_ request: String) async {
-        let control: any MacControl, stream: AsyncStream<Progress>
+        let stream: AsyncStream<Progress>
         do {
             guard let key = try await parts.key(), !key.isEmpty else {
                 throw Missing(errorDescription: "There is no Gemini key yet. Paste one in the Tecc window.")
@@ -132,23 +123,16 @@ public final class RequestDesk {
                 throw Missing(errorDescription: "Tecc is missing access: \(missing.joined(separator: ", ")). "
                     + "Choose Request Access in the Tecc window.")
             }
-            control = try await parts.control()
-            if wasStopped { return }
             if let access = parts.startWatching() {
                 throw Missing(errorDescription: "Tecc cannot tell when you take over, so it did not start. "
                     + "Allow Tecc in System Settings, Privacy & Security, \(access).")
             }
-            // Nothing may wait between these checks and `resumeByUser()`: it
-            // takes back the stop that an end of the controller has caused. From
+            // Nothing may wait between these checks and `resumeByUser()`. From
             // there on, the latch keeps the stops.
-            guard parts.isControlRunning() else {
-                parts.stopWatching()
-                throw Missing(errorDescription: "The controller ended while it was starting. Try again.")
-            }
             onRelease()
             latch.resumeByUser()
             enter(.running)
-            stream = await parts.run(request, key, control)
+            stream = await parts.run(request, key)
         } catch {
             if !wasStopped { onProgress(.failed(error.localizedDescription)) }
             return
@@ -164,12 +148,12 @@ public final class RequestDesk {
         var cancelling: Task<Void, Never>?
         for await progress in stream {
             onProgress(progress)
-            if progress.isEnd, cancelling == nil { cancelling = Task { await control.cancelAll() } }
+            if progress.isEnd, cancelling == nil { cancelling = Task { await parts.control.cancelAll() } }
         }
         watch.cancel()
         enter(.ending)
         await cancelling?.value
-        await control.cancelAll()
+        await parts.control.cancelAll()
         parts.stopWatching()
     }
 }

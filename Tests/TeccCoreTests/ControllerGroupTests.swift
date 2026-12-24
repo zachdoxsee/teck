@@ -5,7 +5,7 @@ import Testing
 struct ControllerGroupTests {
     /// 500 leads the controller's group and started 501. 600 and 700 are other
     /// programs, and nothing else can be looked up.
-    private let group = ControllerGroup { [500: 500, 501: 500, 600: 600, 700: 600][$0] ?? -1 }
+    private let group = ControllerGroup(own: 42) { [500: 500, 501: 500, 600: 600, 700: 600][$0] ?? -1 }
 
     @Test func onlyItsOwnGroupIsTheController() {
         group.set(leader: 500)
@@ -18,7 +18,7 @@ struct ControllerGroupTests {
     func whatCannotBeLookedUpCountsAsTheUser(pid: Int64) {
         group.set(leader: 500)
         #expect(!group.posted(pid))
-        #expect(!ControllerGroup { _ in -1 }.posted(pid))
+        #expect(!ControllerGroup(own: 42) { _ in -1 }.posted(pid))
     }
 
     @Test func withoutAControllerEverythingCountsAsTheUser() {
@@ -26,6 +26,15 @@ struct ControllerGroupTests {
         group.set(leader: 500)
         group.set(leader: nil)
         for pid: Int64 in [0, 500, 501, 600] { #expect(!group.posted(pid)) }
+    }
+
+    /// What Tecc sends itself, with or without a controller.
+    @Test func teccsOwnEventsAreNotTheUsers() {
+        #expect(group.posted(42))
+        group.set(leader: 500)
+        #expect(group.posted(42))
+        #expect(!group.posted(43))
+        #expect(!group.posted(42 + (1 << 32)))
     }
 
     @Test func itAsksTheSystem() {

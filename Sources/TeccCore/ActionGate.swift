@@ -5,8 +5,8 @@ import CoreGraphics
 public protocol UserPrompts: Sendable {
     /// Asks for Allow. False for anything else.
     func approve(_ summary: String) async -> Bool
-    /// Tells the user what happens next, and where. The action waits for this.
-    func willAct(_ summary: String, outline: CGRect?) async
+    /// Tells the user what happens next. The action waits for this.
+    func willAct(_ summary: String, action: MacAction) async
 }
 
 /// The only route from the model to the Mac.
@@ -19,75 +19,121 @@ public actor ActionGate {
 
     private struct Refusal: Error { let message: String }
 
-    /// An action that was matched to one look and judged.
+    /// An action that was judged by one look.
     private struct Step {
-        let action: MacAction
         let state: ScreenState
         let target: Control?
-        /// How many controls in the look have the target's role and name.
-        let lookalikes: Int
+        /// For a drag, what is under its end.
+        let end: Control?
         /// What happens, and the same with the reason for asking, if there is one.
         let summary: String, question: String?
+
+        /// Whether the user would read the same and it would land on the same.
+        func isSame(as other: Step, isPointer: Bool) -> Bool {
+            question == other.question && state.bundleID == other.state.bundleID
+                && state.windowTitle == other.state.windowTitle
+                && Self.isSame(target, other.target, isPointer: isPointer)
+                && Self.isSame(end, other.end, isPointer: isPointer)
+        }
+
+        private static func isSame(_ one: Control?, _ other: Control?, isPointer: Bool) -> Bool {
+            guard let one, let other else { return one == nil && other == nil }
+            guard one.role == other.role, one.name == other.name else { return false }
+            // In a list that moved, the next row can have a button of the same
+            // name there. A field may move while it has the keyboard.
+            guard isPointer, let here = one.bounds, let there = other.bounds else { return true }
+            return abs(here.minX - there.minX) <= 2 && abs(here.minY - there.minY) <= 2
+                && abs(here.maxX - there.maxX) <= 2 && abs(here.maxY - there.maxY) <= 2
+        }
     }
 
     private let control: MacControl
     private let policy: RiskPolicy
     private let latch: StopLatch
+    private let takeover: Takeover
     private let prompts: UserPrompts
     private let excluded: ExcludedApps
     private var isBusy = false
+    /// The app that gets what is typed. Nil when it may be another one than in
+    /// the picture, because a step since then can have changed that.
+    private var typingApp: String?
 
     /// `excluded` holds the bundle IDs of apps that are never read or touched,
     /// and neither are their helpers.
-    public init(control: MacControl, policy: RiskPolicy, latch: StopLatch, prompts: UserPrompts, excluded: Set<String>) {
+    public init(
+        control: MacControl, policy: RiskPolicy, latch: StopLatch, takeover: Takeover, prompts: UserPrompts,
+        excluded: Set<String>
+    ) {
         self.control = control
         self.policy = policy
         self.latch = latch
+        self.takeover = takeover
         self.prompts = prompts
         self.excluded = ExcludedApps(excluded)
     }
 
-    /// Nil when an excluded app is in front.
-    public func look() async throws -> ScreenState? {
-        let state = try await control.look()
-        return excluded.contains(state.bundleID) ? nil : state
+    /// The model is about to see a picture with this app in front. Nil if it is not known.
+    func pictured(app: String?) { typingApp = app }
+    /// Another app may be in front from now on.
+    func openedApp() { typingApp = nil }
+
+    /// Asks about something that is no input. False for anything but Allow.
+    func allows(_ summary: String, because reason: String, asking: @Sendable (Bool) async -> Void) async -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        let (stops, takeovers) = (latch.stopCount, takeover.count)
+        await asking(true)
+        let allowed = await prompts.approve("\(summary)\n\(Self.warning(reason))")
+        await asking(false)
+        return allowed && latch.stopCount == stops && takeover.count == takeovers && takeover.isTeccsTurn
+            && !Task.isCancelled
     }
 
-    /// Carries out one action, at most once, if the screen still is as the
-    /// model saw it, the policy allows it and the user does not object.
+    /// Carries out one action, at most once, if the policy allows it and the
+    /// user does not object. `warning` is why the model's maker wants the user
+    /// asked, and always leads to a question.
     ///
     /// `.refused` means that nothing was sent, `.unknown` that something may
     /// have been. One action at a time: another one is refused meanwhile.
     /// Cancelling the caller's task refuses it, unless it has already been sent.
-    public func perform(_ action: MacAction, seen: ScreenState, modelSaysRisky: Bool) async -> ActionOutcome {
-        await perform(action, seen: seen, modelSaysRisky: modelSaysRisky) { _ in }
+    public func perform(_ action: MacAction, warning: String?) async -> ActionOutcome {
+        await perform(action, warning: warning) { _ in }
     }
 
     /// `asking` gets true before the user is asked and false once they answered.
     func perform(
-        _ action: MacAction, seen: ScreenState, modelSaysRisky: Bool, asking: @Sendable (Bool) async -> Void
+        _ given: MacAction, warning: String?, asking: @Sendable (Bool) async -> Void
     ) async -> ActionOutcome {
         guard !isBusy else { return .refused("Another action has not ended yet.") }
         isBusy = true
         defer { isBusy = false }
 
-        // Counted, so that a stop still ends this action after the user resumed.
-        let stops = latch.stopCount
+        // Counted, so that a stop or a takeover still ends this action when it
+        // is over again. An Allow from before does not count after it.
+        let (stops, takeovers) = (latch.stopCount, takeover.count)
         func checkStop() throws(Refusal) {
             if latch.isStopped || latch.stopCount != stops { throw Refusal(message: "The user stopped Tecc.") }
+            if takeover.count != takeovers || !takeover.isTeccsTurn {
+                throw Refusal(message: "The user took over.")
+            }
             if Task.isCancelled { throw Refusal(message: "The task has ended.") }
         }
 
+        let action: MacAction
         var step: Step
         do throws(Refusal) {
             try checkStop()
-            try Self.checkTabs(in: action)
-            let action = try Self.rounded(action)
-            step = try await prepare(action, seen: seen, modelSaysRisky: modelSaysRisky)
+            try Self.checkTabs(in: given)
+            action = try Self.rounded(given)
+            step = try await prepare(action, warning: warning)
 
             if let question = step.question {
                 await asking(true)
-                try checkStop()
+                do throws(Refusal) { try checkStop() } catch {
+                    await asking(false)
+                    throw error
+                }
                 let allowed = await prompts.approve(question)
                 await asking(false)
                 try checkStop()
@@ -96,53 +142,97 @@ public actor ActionGate {
                 // The screen may have changed meanwhile. What was approved is what
                 // the user read, so nothing else may happen instead.
                 let approved = step
-                step = try await prepare(approved.action, seen: approved.state, modelSaysRisky: modelSaysRisky)
-                guard step.question == question, step.lookalikes == approved.lookalikes,
-                      step.state.windowTitle == approved.state.windowTitle else { throw Self.screenChanged }
+                step = try await prepare(action, warning: warning)
+                guard step.isSame(as: approved, isPointer: action.start != nil) else {
+                    throw Refusal(message: "The screen changed")
+                }
             }
 
             try checkStop()
-            await prompts.willAct(step.summary, outline: step.target?.bounds)
+            await prompts.willAct(step.summary, action: action)
             try checkStop()
         } catch {
             return .refused(error.message)
         }
         // From here on, a stop has to reach `control.cancelAll()`.
-        return await control.perform(step.action, in: step.state)
+        let outcome = await control.perform(action, in: step.state)
+        if outcome == .done { note(action, in: step.state) }
+        return outcome
     }
 
-    /// Looks, finds the target again and judges the action.
-    private func prepare(
-        _ action: MacAction, seen: ScreenState, modelSaysRisky: Bool
-    ) async throws(Refusal) -> Step {
+    /// What this step means for who gets the next text.
+    private func note(_ action: MacAction, in state: ScreenState) {
+        switch action {
+        case .click, .drag, .key: typingApp = nil
+        case .type: typingApp = state.bundleID
+        case .move, .scroll: break
+        }
+    }
+
+    /// Looks and judges the action.
+    private func prepare(_ action: MacAction, warning: String?) async throws(Refusal) -> Step {
+        let state = try await look(for: action)
+        if action.start == nil, let typingApp, typingApp != state.bundleID {
+            throw Refusal(message: "Another app has the keyboard now. Look again.")
+        }
+        // Parents come before their children.
+        let target = action.start == nil ? state.controls.last(where: \.focused) : state.controls.last
+        if case .click = action, target?.enabled == false { throw Refusal(message: "That control is disabled.") }
+
+        let (judged, app) = Self.named(state)
+        var reasons = [try Self.reason(policy.judge(action, target: target, state: judged, modelSaysRisky: false))]
+        let window = ApprovalText.quoted(state.windowTitle)
+        var end: Control?
+        var place = window.map { "\(app), window \($0)" } ?? app
+        if case .drag(_, let to) = action {
+            let drop = try await look(for: .move(to))
+            end = drop.controls.last
+            let (judged, app) = Self.named(drop)
+            reasons.append(try Self.reason(policy.judgeDrop(onto: end, state: judged)))
+            let onto = end.flatMap { ApprovalText.quoted($0.name) }.map { "\($0) in " } ?? ""
+            place += " to \(onto)\(ApprovalText.quoted(drop.windowTitle).map { "\(app), window \($0)" } ?? app)"
+        }
+        if let warning { reasons.append(Self.warning(warning)) }
+        let why = reasons.compactMap(\.self)
+        return Step(
+            state: state, target: target, end: end,
+            summary: ApprovalText.summary(of: action, target: target, place: place),
+            question: why.isEmpty
+                ? nil : ApprovalText.summary(of: action, target: target, place: place, reason: why.joined(separator: "\n"))
+        )
+    }
+
+    private func look(for action: MacAction) async throws(Refusal) -> ScreenState {
         let state: ScreenState
         do {
-            state = try await control.look()
+            state = try await control.look(for: action)
         } catch {
-            throw Refusal(message: "The front window could not be read. Look again.")
+            throw Refusal(message: "Tecc could not see what is there. Look again.")
         }
-        guard !excluded.contains(state.bundleID) else { throw Refusal(message: "Tecc does not work in the app that is in front.") }
+        guard !excluded.contains(state.bundleID) else { throw Refusal(message: "Tecc does not work in that app.") }
+        return state
+    }
 
-        let (action, target) = try Self.match(action, seen: seen, fresh: state)
+    /// The policy puts the app's name in its reasons as it is given.
+    private static func named(_ state: ScreenState) -> (ScreenState, app: String) {
         let app = ApprovalText.quoted(state.appName) ?? ApprovalText.quoted(state.bundleID) ?? "an app without a name"
-        // The policy puts the app's name in its reasons as it is given.
-        let judged = ScreenState(
+        return (ScreenState(
             stateID: state.stateID, bundleID: state.bundleID, appName: app, windowTitle: state.windowTitle,
             controls: state.controls, isComplete: state.isComplete
-        )
-        let window = ApprovalText.quoted(state.windowTitle)
-        let reason: String?
-        switch policy.judge(action, target: target, state: judged, modelSaysRisky: modelSaysRisky) {
-        case .allow: reason = nil
-        case .ask(let why): reason = why
+        ), app)
+    }
+
+    private static func reason(_ verdict: Verdict) throws(Refusal) -> String? {
+        switch verdict {
+        case .allow: nil
+        case .ask(let why): why
         case .refuse(let why): throw Refusal(message: why)
         }
-        return Step(
-            action: action, state: state, target: target,
-            lookalikes: target.map { target in state.controls.count { Self.isAlike($0, target) } } ?? 0,
-            summary: ApprovalText.summary(of: action, target: target, app: app, window: window),
-            question: reason.map { ApprovalText.summary(of: action, target: target, app: app, window: window, reason: $0) }
-        )
+    }
+
+    private static func warning(_ why: String) -> String {
+        guard let why = ApprovalText.quoted(why, limit: 200) else { return "Google says that you should decide about this." }
+        return "Google says that you should decide about this: \(why)"
     }
 
     /// Tab can land in a password field, where nothing more may be typed before
@@ -158,13 +248,13 @@ public actor ActionGate {
             if keys.contains("tab"), keys.count > 1 {
                 throw Refusal(message: "Press Tab without other keys, then look again.")
             }
-        case .press, .setText, .click, .scroll:
+        case .click, .drag, .move, .scroll:
             break
         }
     }
 
-    /// The controller rounds points. It is done here first, so that the point
-    /// that is matched, judged and shown is the one that is clicked.
+    /// Done here first, so that the point that is judged and shown is the one
+    /// where it happens.
     private static func rounded(_ action: MacAction) throws(Refusal) -> MacAction {
         func landing(_ point: CGPoint) throws(Refusal) -> CGPoint {
             guard let point = RiskPolicy.landingPoint(point) else {
@@ -173,99 +263,13 @@ public actor ActionGate {
             return point
         }
         switch action {
-        case .click(let point): return .click(try landing(point))
+        case .click(let point, let kind): return .click(try landing(point), kind)
+        case .drag(let from, let to): return .drag(from: try landing(from), to: try landing(to))
+        case .move(let point): return .move(try landing(point))
         case .scroll(let point, let direction, let amount):
             return .scroll(at: try landing(point), direction: direction, amount: amount)
-        case .press, .setText, .type, .key: return action
+        case .type, .key: return action
         }
-    }
-
-    // MARK: - Finding the target again
-
-    private static let screenChanged = Refusal(message: "The screen changed")
-
-    /// The action for the fresh look, and the control it acts on.
-    private static func match(
-        _ action: MacAction, seen: ScreenState, fresh: ScreenState
-    ) throws(Refusal) -> (MacAction, Control?) {
-        guard seen.bundleID == fresh.bundleID else { throw screenChanged }
-        switch action {
-        case .press(let ref):
-            let target = try find(ref, seen: seen, fresh: fresh)
-            return (.press(ref: target.ref), target)
-        case .setText(let ref, let text):
-            let target = try find(ref, seen: seen, fresh: fresh)
-            return (.setText(ref: target.ref, text: text), target)
-        case .click(let point):
-            return (action, try unchanged(seen: seen, fresh: fresh) { smallest(under: point, in: $0) })
-        case .type, .key:
-            return (action, try unchanged(seen: seen, fresh: fresh) { $0.controls.filter(\.focused) })
-        case .scroll:
-            guard seen.windowTitle == fresh.windowTitle else { throw screenChanged }
-            return (action, nil)
-        }
-    }
-
-    private static func isAlike(_ one: Control, _ other: Control) -> Bool {
-        one.role == other.role && one.name == other.name
-    }
-
-    private static func find(_ ref: String, seen: ScreenState, fresh: ScreenState) throws(Refusal) -> Control {
-        let known = seen.controls.filter { $0.ref == ref }
-        guard known.count == 1 else { throw Refusal(message: "That control was not in the latest look.") }
-        let candidates = fresh.controls.filter { isAlike($0, known[0]) }
-        guard var target = candidates.first else { throw screenChanged }
-        // With one of two rows gone, the one left may be the other, moved up.
-        let before = seen.controls.count { isAlike($0, known[0]) }
-        guard before == 1 || before == candidates.count else { throw screenChanged }
-        if candidates.count > 1 {
-            // Without a position there is no telling which one is nearest.
-            let distances = candidates.compactMap { distance($0.bounds, known[0].bounds) }
-            let order = distances.indices.sorted { distances[$0] < distances[$1] }
-            guard distances.count == candidates.count, distances[order[1]] - distances[order[0]] >= 1 else {
-                throw Refusal(message: "More than one control matches, so it is not clear which one is meant.")
-            }
-            target = candidates[order[0]]
-        }
-        try checkEnabled(target)
-        return target
-    }
-
-    /// How far the edges are apart, in points.
-    private static func distance(_ one: CGRect?, _ other: CGRect?) -> Double? {
-        guard let one, let other else { return nil }
-        let sum = abs(one.minX - other.minX) + abs(one.minY - other.minY)
-            + abs(one.maxX - other.maxX) + abs(one.maxY - other.maxY)
-        return sum.isFinite ? sum : nil
-    }
-
-    /// The innermost of the chosen controls, if they are the same in both looks.
-    /// With none in either, the window has to be the same.
-    private static func unchanged(
-        seen: ScreenState, fresh: ScreenState, _ choose: (ScreenState) -> [Control]
-    ) throws(Refusal) -> Control? {
-        let before = choose(seen), now = choose(fresh)
-        guard before.count == now.count, zip(before, now).allSatisfy({ isAlike($0, $1) }) else { throw screenChanged }
-        // Parents come before their children.
-        guard let target = now.last else {
-            guard seen.windowTitle == fresh.windowTitle else { throw screenChanged }
-            return nil
-        }
-        try checkEnabled(target)
-        return target
-    }
-
-    /// Of two that are equally small, the inner one, which comes later.
-    private static func smallest(under point: CGPoint, in state: ScreenState) -> [Control] {
-        func area(_ control: Control) -> Double { control.bounds.map { $0.width * $0.height } ?? .infinity }
-        let under = state.controls.filter { $0.bounds?.contains(point) == true }
-        return under.reduce(nil as Control?) { best, next in
-            if let best, area(best) < area(next) { best } else { next }
-        }.map { [$0] } ?? []
-    }
-
-    private static func checkEnabled(_ target: Control) throws(Refusal) {
-        guard target.enabled else { throw Refusal(message: "That control is disabled.") }
     }
 }
 
@@ -276,22 +280,25 @@ public actor ActionGate {
 enum ApprovalText {
     /// The text to type and the keys come last, on a line of their own. Line
     /// breaks in them are shown as marks, so nothing below that line is Tecc's.
-    static func summary(
-        of action: MacAction, target: Control?, app: String, window: String?, reason: String? = nil
-    ) -> String {
-        let place = window.map { "\(app), window \($0)" } ?? app
+    static func summary(of action: MacAction, target: Control?, place: String, reason: String? = nil) -> String {
         let name = target.flatMap { quoted($0.name) }
         let selected = name.map { ", with \($0) selected" } ?? ""
         var lines: [String]
         var last: [String] = []
         switch action {
-        case .press:
-            lines = ["Press \(name ?? "a control without a name") in \(place)."]
-        case .click:
-            lines = [name.map { "Click \($0) in \(place)." } ?? "Click in \(place)."]
-        case .setText(_, let text):
-            lines = ["Replace the text of \(name ?? "a field without a name") in \(place)."]
-            last = ["The new text, up to the end of this message:", exact(text)]
+        case .click(_, let kind):
+            let verb = switch kind {
+            case .single: "Click"
+            case .double: "Double-click"
+            case .triple: "Triple-click"
+            case .right: "Right-click"
+            case .middle: "Middle-click"
+            }
+            lines = [name.map { "\(verb) \($0) in \(place)." } ?? "\(verb) in \(place)."]
+        case .drag:
+            lines = ["Drag \(name.map { "\($0) from" } ?? "from") \(place)."]
+        case .move:
+            lines = ["Point at \(name.map { "\($0) in " } ?? "")\(place)."]
         case .type(let text):
             lines = ["Type in \(place)\(selected)."]
             last = ["The text, up to the end of this message:", exact(text)]

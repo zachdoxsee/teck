@@ -53,18 +53,18 @@ struct StopLatchTests {
     @Test func repeatedStopsRunOnStopOnce() {
         let recorder = Recorder()
         let latch = recorder.makeLatch()
-        latch.stop(.mouseMoved)
+        latch.stop(.escape)
         latch.stop(.button)
-        latch.stop(.mouseMoved)
+        latch.stop(.escape)
         #expect(latch.isStopped)
-        #expect(recorder.seen == [.mouseMoved])
+        #expect(recorder.seen == [.escape])
     }
 
     @Test func onlyResumeByUserClearsIt() {
         let recorder = Recorder()
         let latch = recorder.makeLatch()
         latch.stop(.escape)
-        latch.stop(.connectionLost)
+        latch.stop(.pausedTooLong)
         #expect(latch.isStopped)
         latch.resumeByUser()
         #expect(!latch.isStopped)
@@ -87,11 +87,11 @@ struct StopLatchTests {
     @Test func aListenerLearnsTheNextStopAndNoLaterOne() async {
         let latch = Recorder().makeLatch()
         let (one, other) = (latch.nextStop(), latch.nextStop())
-        latch.stop(.mouseMoved)
+        latch.stop(.escape)
         latch.resumeByUser()
         latch.stop(.button)
-        #expect(await all(one) == [.mouseMoved])
-        #expect(await all(other) == [.mouseMoved])
+        #expect(await all(one) == [.escape])
+        #expect(await all(other) == [.escape])
     }
 
     @Test func aListenerLearnsAStopThatCameBeforeIt() async {
@@ -129,137 +129,9 @@ struct StopLatchTests {
             latch.stop(.button)
         }
         recorder.latch.withLock { $0 = latch }
-        latch.stop(.mouseMoved)
-        #expect(recorder.seen == [.mouseMoved])
+        latch.stop(.escape)
+        #expect(recorder.seen == [.escape])
         #expect(recorder.stoppedInCallback.withLock { $0 } == [true])
         recorder.latch.withLock { $0 = nil }
-    }
-
-    // MARK: - Mouse
-
-    @Test func eightPointsWithinTheWindowStops() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 8, dy: 0, isFromController: false, at: 1) == .mouseMoved)
-    }
-
-    @Test func smallStepsAddUp() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 3, dy: 0, isFromController: false, at: 1.00) == nil)
-        #expect(detector.mouse(dx: 0, dy: -3, isFromController: false, at: 1.05) == nil)
-        #expect(detector.mouse(dx: -2, dy: 0, isFromController: false, at: 1.10) == .mouseMoved)
-    }
-
-    @Test func distanceIsTheLengthOfEachStep() {
-        var detector = HumanInputDetector()
-        // A 3-4-5 step, then 3 more, is 8. Back and forth still counts.
-        #expect(detector.mouse(dx: 3, dy: 4, isFromController: false, at: 1) == nil)
-        #expect(detector.mouse(dx: -3, dy: 0, isFromController: false, at: 1.1) == .mouseMoved)
-    }
-
-    @Test func threePointsDoNotStop() {
-        var detector = HumanInputDetector()
-        for step in 0..<3 {
-            #expect(detector.mouse(dx: 1, dy: 0, isFromController: false, at: 1 + Double(step) * 0.01) == nil)
-        }
-    }
-
-    @Test func slowDriftDoesNotAddUp() {
-        var detector = HumanInputDetector()
-        for step in 0..<100 {
-            #expect(detector.mouse(dx: 3, dy: 0, isFromController: false, at: Double(step) * 0.15) == nil)
-        }
-    }
-
-    @Test func windowSlides() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 6, dy: 0, isFromController: false, at: 1.00) == nil)
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1.15) == .mouseMoved)
-        var later = HumanInputDetector()
-        #expect(later.mouse(dx: 4, dy: 0, isFromController: false, at: 1.00) == nil)
-        #expect(later.mouse(dx: 4, dy: 0, isFromController: false, at: 1.25) == nil)
-    }
-
-    @Test func theControllersMovementNeverStops() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 500, dy: 500, isFromController: true, at: 1) == nil)
-        #expect(detector.mouse(dx: 500, dy: 0, isFromController: true, at: 1) == nil)
-    }
-
-    @Test func theControllersMovementNeitherCountsNorResets() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1.00) == nil)
-        #expect(detector.mouse(dx: 100, dy: 0, isFromController: true, at: 1.05) == nil)
-        // Its timestamp far away must not empty the window.
-        #expect(detector.mouse(dx: 1, dy: 0, isFromController: true, at: 9) == nil)
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1.10) == .mouseMoved)
-    }
-
-    @Test func equalTimestampsAddUp() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1) == nil)
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1) == .mouseMoved)
-    }
-
-    @Test func timeGoingFarBackwardsDoesNotKeepOldMovement() {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 100) == nil)
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1) == nil)
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1.1) == .mouseMoved)
-    }
-
-    @Test(arguments: [Double.nan, .infinity, -.infinity])
-    func nonFiniteDeltasAreIgnored(bad: Double) {
-        var detector = HumanInputDetector()
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1) == nil)
-        #expect(detector.mouse(dx: bad, dy: 0, isFromController: false, at: 1.01) == nil)
-        #expect(detector.mouse(dx: 0, dy: bad, isFromController: false, at: 1.02) == nil)
-        #expect(detector.mouse(dx: 4, dy: 0, isFromController: false, at: 1.03) == .mouseMoved)
-    }
-
-    @Test func zeroDeltasDoNothing() {
-        var detector = HumanInputDetector()
-        for _ in 0..<100 {
-            #expect(detector.mouse(dx: 0, dy: 0, isFromController: false, at: 1) == nil)
-        }
-    }
-
-    // MARK: - Escape
-
-    @Test(arguments: [0, 0.2, 0.5])
-    func twoEscapesWithinHalfASecondStop(gap: Double) {
-        var detector = HumanInputDetector()
-        #expect(detector.escape(isFromController: false, at: 10) == nil)
-        #expect(detector.escape(isFromController: false, at: 10 + gap) == .escape)
-    }
-
-    @Test func escapesNineHundredMillisecondsApartDoNotStop() {
-        var detector = HumanInputDetector()
-        #expect(detector.escape(isFromController: false, at: 10) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.9) == nil)
-        // The late press starts a new pair.
-        #expect(detector.escape(isFromController: false, at: 11.1) == .escape)
-    }
-
-    @Test func thirdEscapeStartsANewPair() {
-        var detector = HumanInputDetector()
-        #expect(detector.escape(isFromController: false, at: 10) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.1) == .escape)
-        #expect(detector.escape(isFromController: false, at: 10.2) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.3) == .escape)
-    }
-
-    @Test func theControllersEscapeNeitherCountsNorBreaksAPair() {
-        var detector = HumanInputDetector()
-        #expect(detector.escape(isFromController: true, at: 10) == nil)
-        #expect(detector.escape(isFromController: true, at: 10.1) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.2) == nil)
-        #expect(detector.escape(isFromController: true, at: 10.3) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.4) == .escape)
-    }
-
-    @Test func escapeFarBackInTimeDoesNotPair() {
-        var detector = HumanInputDetector()
-        #expect(detector.escape(isFromController: false, at: 100) == nil)
-        #expect(detector.escape(isFromController: false, at: 1) == nil)
     }
 }

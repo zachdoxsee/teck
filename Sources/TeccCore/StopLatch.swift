@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 public enum StopReason: Sendable, Equatable {
-    case mouseMoved, escape, button, connectionLost, controllerEnded
+    case escape, button
     /// The user took over and never said that Tecc may go on.
     case pausedTooLong
 }
@@ -92,41 +92,5 @@ public final class StopLatch: Sendable {
 
     public func resumeByUser() {
         state.withLock { $0.reason = nil }
-    }
-}
-
-/// Decides when the person at the Mac has asked Tecc to stop.
-///
-/// Only what the controller posted itself is ignored, see `ControllerGroup`.
-/// Times are in seconds from any steady clock.
-public struct HumanInputDetector {
-    private static let mouseWindow: TimeInterval = 0.2
-    private static let mouseDistance = 8.0
-    private static let escapeGap: TimeInterval = 0.5
-
-    private var moves: [(time: TimeInterval, distance: Double)] = []
-    private var lastEscape: TimeInterval?
-
-    public init() {}
-
-    public mutating func mouse(dx: Double, dy: Double, isFromController: Bool, at time: TimeInterval) -> StopReason? {
-        guard !isFromController else { return nil }
-        let distance = hypot(dx, dy)
-        guard distance.isFinite else { return nil }
-        // abs: if the clock jumps back, movement from "the future" is dropped too.
-        moves.removeAll { abs(time - $0.time) > Self.mouseWindow }
-        moves.append((time, distance))
-        return moves.reduce(0) { $0 + $1.distance } >= Self.mouseDistance ? .mouseMoved : nil
-    }
-
-    /// Call once for each press of Escape, not for key repeats.
-    public mutating func escape(isFromController: Bool, at time: TimeInterval) -> StopReason? {
-        guard !isFromController else { return nil }
-        if let last = lastEscape, abs(time - last) <= Self.escapeGap {
-            lastEscape = nil
-            return .escape
-        }
-        lastEscape = time
-        return nil
     }
 }

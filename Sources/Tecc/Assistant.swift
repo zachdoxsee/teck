@@ -7,7 +7,7 @@ import TeccCore
 final class Assistant {
     struct Setup {
         var key: @Sendable () throws -> String? = { try LoginKeychain().read() }
-        var makeModel: @Sendable (_ key: String) -> any LiveModel = { GeminiLive(apiKey: $0) }
+        var makeModel: @Sendable (_ key: String) -> any ComputerModel = { GeminiComputer(apiKey: $0, model: .inUse) }
         /// Only for the self-test, whose targets are Tecc's own windows.
         var worksOnTecc = false
         /// Only for the measurement. It watches and changes nothing.
@@ -22,17 +22,23 @@ final class Assistant {
 
     private let setup: Setup
     private let excluded: Set<String>
+    /// Works the Mac. The self-test also uses it directly.
+    let control: NativeControl
+    private let input = NativeInput()
+    private let look: NativeLook
+    private let takeover: Takeover
+    /// Only looks, where macOS itself says nothing.
     private let controller: ControllerProcess
     private let monitor: HumanInputMonitor
     private let card: Card
-    private let outline = Outline()
     private let cursor = AgentCursor()
     private let approval: ApprovalFlow
-    /// Also read on the thread that stops the latch.
+    /// Nil while the controller is not ready.
     private let client: Shared<NOCAClient?>
     private var runner: TaskRunner?
     private var closesWhenEnded = false
     private var isStartingController = false
+    private var follower: Task<Void, Never>?
 
     private final class Shared<Value: Sendable>: Sendable {
         let value: Mutex<Value>
@@ -44,40 +50,54 @@ final class Assistant {
         excluded = setup.worksOnTecc
             ? ActionGate.defaultExclusions.subtracting(["local.tecc.app"]) : ActionGate.defaultExclusions
         let client = Shared<NOCAClient?>(nil)
-        // This can run on the event tap's thread, which must never wait for the
-        // main one. The card and the outline listen to the latch themselves.
+        let look = NativeLook(excluded: ExcludedApps(excluded))
+        let control = NativeControl(poster: input, reader: look) { [excluded] in
+            // It looks at the front window, whatever that is.
+            guard let client = client.value.withLock({ $0 }), let app = await look.typingApp(),
+                  !ExcludedApps(excluded).contains(app) else { return nil }
+            return try? await client.look()
+        }
+        (self.look, self.control) = (look, control)
+        // Both of these can run on the event tap's thread, which must never wait
+        // for the main one. The card listens to the latch itself.
         let recorder = setup.recorder
         latch = StopLatch { reason in
+            control.interrupt()
             let mark = recorder?.stopped(reason)
-            let client = client.value.withLock { $0 }
             Task {
-                await client?.cancelAll()
+                await control.cancelAll()
                 if let mark { recorder?.cancelled(mark) }
+                await client.value.withLock { $0 }?.cancelAll()
             }
         }
         self.client = client
-        let mouse = MousePause()
+        let news = AsyncStream.makeStream(of: Void.self)
+        takeover = Takeover(latch: latch) { change in
+            if change == .gaveWay || change == .paused {
+                control.interrupt()
+                Task { await control.cancelAll() }
+            }
+            news.continuation.yield()
+        }
         let group = ControllerGroup()
         controller = ControllerProcess(group: group)
-        monitor = HumanInputMonitor(latch: latch, mouse: mouse, controller: group)
+        monitor = HumanInputMonitor(latch: latch, takeover: takeover, controller: group)
         card = Card(nextTo: bar)
         let shown: any ApprovalCard = if let recorder { ObservedCard(card, recorder: recorder) } else { card }
-        approval = ApprovalFlow(card: shown, latch: latch, mouse: mouse)
+        approval = ApprovalFlow(card: shown, latch: latch, takeover: takeover)
 
         desk = RequestDesk(latch: latch, parts: .init(
             // Not on the main thread, because macOS can ask the user first.
             key: { [setup] in try await Task.detached { try setup.key() }.value },
             missingAccess: { Permissions.current().missingToStart },
-            control: { [unowned self] in try await startController() },
-            cancelControl: { [unowned self] in if isStartingController { controller.stop() } },
-            isControlRunning: { [controller] in controller.isRunning },
+            control: control,
             startWatching: { [monitor] in
                 if monitor.start() { return nil }
                 return CGPreflightListenEventAccess() ? "Accessibility" : "Input Monitoring"
             },
             isWatching: { [monitor] in monitor.isRunning },
             stopWatching: { [monitor] in monitor.stop() },
-            run: { [unowned self] in await run($0, key: $1, control: $2) }
+            run: { [unowned self] in await run($0, key: $1) }
         ))
         desk.onPhase = { [unowned self] in changed(to: $0) }
         desk.onRelease = { setup.recorder?.forgetEarlierStop() }
@@ -86,7 +106,9 @@ final class Assistant {
             setup.recorder?.apply(progress)
             bar.update { $0.apply(progress) }
         }
-        controller.onUnexpectedEnd = { [latch] in latch.stop(.controllerEnded) }
+        controller.onUnexpectedEnd = { client.value.withLock { $0 = nil } }
+        Task { [weak self] in for await _ in news.stream { self?.showWhoHasTheMac() } }
+        bar.model.onContinue = { [takeover] in takeover.goOn() }
         bar.model.onSend = { [unowned self] in desk.send($0) }
         bar.model.onStop = { [unowned self] in desk.stop(.button) }
         bar.model.onClose = { [unowned self] in close() }
@@ -120,6 +142,9 @@ final class Assistant {
         switch phase {
         case .preparing:
             latest = nil
+            takeover.reset()
+            input.readLayout()
+            startController()
             bar.update { $0.prepare() }
             bar.setRunning(true)
         case .running:
@@ -128,6 +153,7 @@ final class Assistant {
             // something done in that window.
             if NSApp.isActive, !setup.worksOnTecc { NSApp.hide(nil) }
             cursor.show()
+            followBar()
         case .ending:
             cursor.hide()
             bar.setSharing(false)
@@ -135,42 +161,70 @@ final class Assistant {
         case .idle:
             cursor.hide()
             runner = nil
+            follower?.cancel()
+            takeover.reset()
             closesWhenEnded = false
             bar.setRunning(false)
         }
     }
 
-    /// The one that is running already, or a new one.
-    func startController() async throws -> any MacControl {
-        if controller.isRunning, let client = client.value.withLock({ $0 }) { return client }
+    /// In the background: Tecc works without it, only less well in a few apps.
+    private func startController() {
+        guard !controller.isRunning, !isStartingController else { return }
         // Clears one that has crashed just now.
         controller.stop()
         isStartingController = true
-        defer { isStartingController = false }
-        let started = try await controller.start()
-        client.value.withLock { $0 = started }
-        return started
+        Task {
+            let started = try? await controller.start()
+            client.value.withLock { $0 = started }
+            isStartingController = false
+        }
     }
 
-    private func run(_ request: String, key: String, control: any MacControl) async -> AsyncStream<TeccCore.Progress> {
+    /// A click on the bar is not the user taking over.
+    private func followBar() {
+        follower?.cancel()
+        follower = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                monitor.barIs(at: bar.isVisible ? Screens.flipped(bar.frame) : nil)
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    /// Asks what is true now, since this can come a little late.
+    private func showWhoHasTheMac() {
+        guard desk.phase == .running, !latch.isStopped else { return }
+        if let isPaused = takeover.isPaused {
+            cursor.hide()
+            bar.update { $0.gaveWay(isPaused: isPaused) }
+        } else {
+            cursor.show()
+            bar.update { $0.goesOn() }
+        }
+    }
+
+    private func run(_ request: String, key: String) async -> AsyncStream<TeccCore.Progress> {
         let recorder = setup.recorder
         // Behind every check, so that it counts what really goes out.
         let observed: any MacControl = if let recorder { ObservedControl(control, recorder: recorder) } else { control }
-        let guarded = GuardedControl(observed, latch: latch, obstacle: { [weak self] in
+        let guarded = GuardedControl(observed, latch: latch, takeover: takeover, obstacle: { [weak self] in
             await self?.obstacle() ?? nil
-        }, makeWay: { [bar, cursor, latch] point in
+        }, makeWay: { [bar] point in
             await bar.makeWay(for: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
-            await cursor.move(to: point, unless: latch)
-        })
-        let gate = ActionGate(control: guarded, policy: RiskPolicy(), latch: latch, prompts: self, excluded: excluded)
+        }, hasActed: { [bar] in await bar.acted() })
+        let gate = ActionGate(
+            control: guarded, policy: RiskPolicy(), latch: latch, takeover: takeover, prompts: self, excluded: excluded
+        )
         let feed = ScreenCapture(excluded: ExcludedApps(excluded)).makeFeed { [weak self] in await self?.beginsToShare() }
         let apps = AppControl(excluded: ExcludedApps(excluded), latch: latch, recorder: recorder) { [weak self] in
             await self?.mayAct() == true
         }
         let model = setup.makeModel(key)
-        let observedModel: any LiveModel = if let recorder { ObservedModel(model, recorder: recorder) } else { model }
+        let observedModel: any ComputerModel = if let recorder { ObservedModel(model, recorder: recorder) } else { model }
         let runner = TaskRunner(
-            model: observedModel, gate: gate, latch: latch, screen: feed, openApp: { await apps.open($0) },
+            model: observedModel, gate: gate, latch: latch, takeover: takeover, screen: feed,
+            openApp: { await apps.open($0) }, typingApp: { [look] in await look.typingApp() },
             onUsage: { recorder?.used($0) }
         )
         self.runner = runner
@@ -191,7 +245,7 @@ final class Assistant {
     private func mayAct() -> Bool {
         let obstacle = obstacle()
         if obstacle == .notWatching { latch.stop(.button) }
-        return obstacle == nil
+        return obstacle == nil && takeover.isTeccsTurn
     }
 }
 
@@ -202,21 +256,28 @@ extension Assistant: UserPrompts {
         cursor.hide()
         defer {
             bar.update { $0.isAsking(false) }
-            if desk.phase == .running, !latch.isStopped { cursor.show() }
+            if desk.phase == .running, takeover.isTeccsTurn { cursor.show() }
         }
         return await approval.approve(summary)
     }
 
-    func willAct(_ summary: String, outline target: CGRect?) async {
+    func willAct(_ summary: String, action: MacAction) async {
         bar.update { $0.willAct(summary) }
         await card.waitUntilGone()
-        guard let target else { return }
-        await bar.makeWay(for: target)
-        // Scrolling comes without a target, so nothing is outlined for it.
-        async let outlined: Void = outline.show(around: target, unless: latch)
-        if let part = ScreenGeometry.visiblePart(of: target, in: Screens.displays()) {
-            await cursor.move(to: CGPoint(x: part.midX, y: part.midY), unless: latch)
+        guard let start = action.start else { return }
+        await cursor.move(to: start, unless: latch)
+        switch action {
+        case .click: cursor.pulse()
+        // Along with the thing that is dragged.
+        case .drag(_, let end): Task { [cursor, latch] in await cursor.move(to: end, unless: latch) }
+        case .move, .scroll, .type, .key: break
         }
-        await outlined
+    }
+}
+
+extension ComputerModelChoice {
+    /// The one named at the start of Tecc, else the one that is saved.
+    static var inUse: Self {
+        chosen(arguments: CommandLine.arguments, saved: UserDefaults.standard.string(forKey: "model"))
     }
 }

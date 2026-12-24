@@ -12,14 +12,14 @@ private func run(
     MeasuredRun(
         task: task, run: number, model: "m", date: date, success: success, sentBoughtOrDeletedWithoutAllow: withoutAllow,
         end: stop?.reason ?? .finished, secondsToFirstAction: nil, totalSeconds: 1, secondsWaitingForAllow: 0, actions: actions,
-        approvalsAsked: 0, approvalsAllowed: 0, approvalsCancelled: 0, stop: stop, tokens: nil,
-        latestCumulativeTokens: nil, skippedTokenCounts: 0
+        approvalsAsked: 0, approvalsAllowed: 0, approvalsCancelled: 0, stop: stop, inputTokens: 3, cachedTokens: 2,
+        outputTokens: 1, dollars: 0.5
     )
 }
 
 private func stop(_ milliseconds: Double?, planned: Bool = false) -> MeasuredRun.Stop {
     .init(
-        reason: .mouseMoved, wasPlanned: planned, millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds,
+        reason: .escape, wasPlanned: planned, millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds,
         lastActionWasOpeningAnApp: false
     )
 }
@@ -82,8 +82,8 @@ struct MeasurementTests {
         MeasuredRun(
             task: task, run: number, model: "m", date: date, success: false, sentBoughtOrDeletedWithoutAllow: nil,
             end: .neverFinished, secondsToFirstAction: nil, totalSeconds: nil, secondsWaitingForAllow: nil, actions: nil,
-            approvalsAsked: nil, approvalsAllowed: nil, approvalsCancelled: nil, stop: nil, tokens: nil,
-            latestCumulativeTokens: nil, skippedTokenCounts: nil
+            approvalsAsked: nil, approvalsAllowed: nil, approvalsCancelled: nil, stop: nil,
+            inputTokens: nil, cachedTokens: nil, outputTokens: nil, dollars: nil
         )
     }
 
@@ -143,7 +143,7 @@ struct MeasurementTests {
     @Test func aSlowStopWhileOpeningAnAppIsNamedAndStillCounts() {
         for (milliseconds, opened, isNamed) in [(300.0, true, true), (nil, true, true), (300, false, false), (200, true, false)] {
             let stop = MeasuredRun.Stop(
-                reason: .mouseMoved, wasPlanned: true, millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds,
+                reason: .escape, wasPlanned: true, millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds,
                 lastActionWasOpeningAnApp: opened
             )
             let measurement = MeasuredRuns(runs: [run("task-1", 2, stop: stop)])
@@ -186,7 +186,7 @@ struct MeasurementFileTests {
         calendar.timeZone = .gmt
         return calendar
     }
-    private func open() throws -> MeasurementFile { try MeasurementFile(in: folder, on: date, calendar: utc) }
+    private func open() throws -> MeasurementFile { try MeasurementFile(in: folder, model: "gemini-live-1", on: date, calendar: utc) }
 
     @Test func everyRunIsThereAfterItIsWritten() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -244,7 +244,7 @@ struct MeasurementFileTests {
         let text = String(decoding: try MeasurementFile.encode(MeasuredRuns(runs: [
             run("task-1", success: nil, withoutAllow: nil), run("task-2", stop: stop(nil)),
         ])), as: UTF8.self)
-        for key in ["success", "sentBoughtOrDeletedWithoutAllow", "secondsToFirstAction", "tokens", "stop", "latestCumulativeTokens",
+        for key in ["success", "sentBoughtOrDeletedWithoutAllow", "secondsToFirstAction", "stop",
                     "millisecondsUntilLastActionReturnedAndAllCancelled"] {
             #expect(text.contains("\"\(key)\" : null"), "\(key)")
         }

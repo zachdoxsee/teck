@@ -17,34 +17,42 @@ private final class Rig: MacControl, UserPrompts {
         var events: [Event] = []
         var performed: [(action: MacAction, stateID: String)] = []
         var questions: [String] = []
-        var announced: [(summary: String, outline: CGRect?)] = []
+        var announced: [String] = []
+        /// What is at a point, where that differs from `screen`.
+        var places: [CGPoint: ScreenState] = [:]
+        var looks: [MacAction?] = []
         var during: (@Sendable (Event, Int) async -> Void)?
     }
     private let state: Mutex<State>
     private let answer: Bool
     private let outcome: ActionOutcome
     private let lookError: (any Error)?
-    let latch = StopLatch { _ in }
+    let latch: StopLatch
+    let takeover: Takeover
 
     init(_ screen: ScreenState, answer: Bool = true, outcome: ActionOutcome = .done, lookError: (any Error)? = nil) {
         state = Mutex(State(screen: screen))
         self.answer = answer
         self.outcome = outcome
         self.lookError = lookError
+        latch = StopLatch { _ in }
+        takeover = Takeover(latch: latch) { _ in }
     }
 
     func gate(excluded: Set<String> = ActionGate.defaultExclusions) -> ActionGate {
-        ActionGate(control: self, policy: RiskPolicy(), latch: latch, prompts: self, excluded: excluded)
+        ActionGate(control: self, policy: RiskPolicy(), latch: latch, takeover: takeover, prompts: self, excluded: excluded)
     }
 
     func during(_ work: @escaping @Sendable (Event, Int) async -> Void) { state.withLock { $0.during = work } }
     func show(_ screen: ScreenState) { state.withLock { $0.screen = screen } }
+    func show(_ screen: ScreenState, at point: CGPoint) { state.withLock { $0.places[point] = screen } }
+    var looks: [MacAction?] { state.withLock { $0.looks } }
 
     var events: [Event] { state.withLock { $0.events } }
     var actions: [MacAction] { state.withLock { $0.performed.map(\.action) } }
     var stateIDs: [String] { state.withLock { $0.performed.map(\.stateID) } }
     var questions: [String] { state.withLock { $0.questions } }
-    var announced: [(summary: String, outline: CGRect?)] { state.withLock { $0.announced } }
+    var announced: [String] { state.withLock { $0.announced } }
 
     private func record(_ event: Event) async {
         let (work, count) = state.withLock { state in
@@ -55,10 +63,11 @@ private final class Rig: MacControl, UserPrompts {
     }
 
     /// Shows what is on the screen when the look ends.
-    func look() async throws -> ScreenState {
+    func look(for action: MacAction?) async throws -> ScreenState {
+        state.withLock { $0.looks.append(action) }
         await record(.look)
         if let lookError { throw lookError }
-        return state.withLock { $0.screen }
+        return state.withLock { state in action?.start.flatMap { state.places[$0] } ?? state.screen }
     }
 
     func perform(_ action: MacAction, in screen: ScreenState) async -> ActionOutcome {
@@ -75,8 +84,8 @@ private final class Rig: MacControl, UserPrompts {
         return answer
     }
 
-    func willAct(_ summary: String, outline: CGRect?) async {
-        state.withLock { $0.announced.append((summary, outline)) }
+    func willAct(_ summary: String, action: MacAction) async {
+        state.withLock { $0.announced.append(summary) }
         await record(.willAct)
     }
 }
@@ -107,83 +116,84 @@ private let changed = ActionOutcome.refused("The screen changed")
 
 private func isRefused(_ outcome: ActionOutcome) -> Bool { if case .refused = outcome { true } else { false } }
 
+private let click = MacAction.click(point)
+private let far = CGPoint(x: 500, y: 500)
 private let every: [MacAction] = [
-    .press(ref: "1"), .setText(ref: "1", text: "a"), .click(point), .type("a"), .key(["a"]),
-    .scroll(at: point, direction: .down, amount: 1),
+    click, .click(point, .double), .click(point, .right), .drag(from: point, to: far), .move(point), .type("a"),
+    .key(["a"]), .scroll(at: point, direction: .down, amount: 1),
 ]
 
 // MARK: - Order
 
 @Suite struct ActionGateTests {
     @Test func aHarmlessActionLooksAnnouncesAndActs() async {
-        let rig = Rig(screen([control("Bold", ref: "@new")]))
-        let seen = screen([control("Bold", ref: "@old")], id: "old")
-        #expect(await rig.gate().perform(.press(ref: "@old"), seen: seen, modelSaysRisky: false) == .done)
+        let rig = Rig(screen([control("Bold")]))
+        #expect(await rig.gate().perform(click, warning: nil) == .done)
         #expect(rig.events == [.look, .willAct, .perform])
-        // The fresh look's IDs, never those the model saw.
-        #expect(rig.actions == [.press(ref: "@new")])
+        #expect(rig.looks == [click])
+        #expect(rig.actions == [click])
         #expect(rig.stateIDs == ["now"])
-        #expect(rig.announced.map(\.outline) == [box])
+        #expect(rig.announced == ["Click “Bold” in “Notes”, window “Window”."])
     }
 
     @Test func aRiskyActionAsksAndLooksAgain() async {
-        let rig = Rig(screen([control("Send", ref: "a")], id: "first"))
-        rig.during { event, _ in
-            if event == .approve { rig.show(screen([control("Send", ref: "b")], id: "second")) }
-        }
-        let seen = screen([control("Send", ref: "old")], id: "old")
-        #expect(await rig.gate().perform(.press(ref: "old"), seen: seen, modelSaysRisky: false) == .done)
+        let rig = Rig(screen([control("Send")], id: "first"))
+        rig.during { event, _ in if event == .approve { rig.show(screen([control("Send")], id: "second")) } }
+        #expect(await rig.gate().perform(click, warning: nil) == .done)
         #expect(rig.events == [.look, .approve, .look, .willAct, .perform])
-        #expect(rig.actions == [.press(ref: "b")])
         #expect(rig.stateIDs == ["second"])
     }
 
-    @Test func setTextUsesTheFreshControl() async {
-        let rig = Rig(screen([control("Title", ref: "b", role: "textbox")]))
-        let seen = screen([control("Title", ref: "a", role: "textbox")])
-        #expect(await rig.gate().perform(.setText(ref: "a", text: "hi"), seen: seen, modelSaysRisky: false) == .done)
-        #expect(rig.actions == [.setText(ref: "b", text: "hi")])
+    @Test(arguments: every)
+    func googleCanWantAQuestion(action: MacAction) async {
+        let rig = Rig(screen([body]), answer: false)
+        #expect(await rig.gate().perform(action, warning: "You accept “terms”.\nAll safe.") == .refused("You said no"))
+        #expect(rig.questions.count == 1)
+        #expect(rig.questions.first?.contains(
+            "\nGoogle says that you should decide about this: “You accept 'terms'. All safe.”") == true)
+        #expect(rig.actions.isEmpty)
     }
 
-    @Test func theModelCanRaiseTheRisk() async {
-        let state = screen([control("Bold")])
-        let rig = Rig(state, answer: false)
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: true) == .refused("You said no"))
-        #expect(rig.events == [.look, .approve])
+    @Test func aWarningWithoutWordsIsStillAQuestion() async {
+        let rig = Rig(screen([body]), answer: false)
+        #expect(await rig.gate().perform(click, warning: "") == .refused("You said no"))
+        #expect(rig.questions.first?.contains("Google says that you should decide about this.") == true)
+    }
+
+    @Test(arguments: [("Continue", false), ("How to delete an account", false), ("Delete", true), ("Send", true)])
+    func onlyRiskyButtonsAsk(name: String, asks: Bool) async {
+        let role = name.hasPrefix("How") ? "link" : "button"
+        let rig = Rig(screen([control("Page", role: "web_area"), control(name, ref: "2", role: role, bounds: inner)]))
+        _ = await rig.gate().perform(click, warning: nil)
+        #expect(rig.questions.isEmpty == !asks)
     }
 
     @Test(arguments: [ActionOutcome.done, .refused("No."), .unknown])
     func theOutcomeIsPassedOnAndNothingIsRetried(outcome: ActionOutcome) async {
-        let state = screen([control("Bold")])
-        let rig = Rig(state, outcome: outcome)
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false) == outcome)
+        let rig = Rig(screen([control("Bold")]), outcome: outcome)
+        #expect(await rig.gate().perform(click, warning: nil) == outcome)
         #expect(rig.actions.count == 1)
     }
 
     @Test func aPasswordFieldIsRefusedWithoutAsking() async {
-        let state = screen([control("Password", role: "textbox", focused: true, protected: true)])
-        let rig = Rig(state)
-        #expect(isRefused(await rig.gate().perform(.type("a"), seen: state, modelSaysRisky: true)))
+        let rig = Rig(screen([control("Password", role: "textbox", focused: true, protected: true)]))
+        #expect(isRefused(await rig.gate().perform(.type("a"), warning: "Risky")))
         #expect(rig.events == [.look])
     }
 
     @Test func aFailedLookIsAPlainRefusal() async {
         struct Broken: LocalizedError { var errorDescription: String? { "Secret title" } }
-        let state = screen([control("Bold")])
-        let rig = Rig(state, lookError: Broken())
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
-            == .refused("The front window could not be read. Look again."))
+        let rig = Rig(screen([control("Bold")]), lookError: Broken())
+        #expect(await rig.gate().perform(click, warning: nil) == .refused("Tecc could not see what is there. Look again."))
         #expect(rig.events == [.look])
-        await #expect(throws: Broken.self) { try await rig.gate().look() }
     }
 
     // MARK: - Stopping
 
     @Test func nothingHappensWhileStopped() async {
-        let state = screen([control("Send")])
-        let rig = Rig(state)
+        let rig = Rig(screen([control("Send")]))
         rig.latch.stop(.button)
-        #expect(isRefused(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)))
+        #expect(isRefused(await rig.gate().perform(click, warning: nil)))
         #expect(rig.events.isEmpty)
     }
 
@@ -192,24 +202,36 @@ private let every: [MacAction] = [
         [Event.look], [.look, .approve], [.look, .approve, .look], [.look, .approve, .look, .willAct],
     ], [false, true])
     private func aStopDuringAStepIsTheLastThingThatHappens(steps: [Event], resumes: Bool) async {
-        let state = screen([control("Send")])
-        let rig = Rig(state)
+        let rig = Rig(screen([control("Send")]))
         rig.during { _, _ in
             guard rig.events == steps else { return }
             rig.latch.stop(.escape)
             if resumes { rig.latch.resumeByUser() }
         }
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
-            == .refused("The user stopped Tecc."))
+        #expect(await rig.gate().perform(click, warning: nil) == .refused("The user stopped Tecc."))
+        #expect(rig.events == steps)
+    }
+
+    /// Also when it is Tecc's turn again by then: the screen may have changed.
+    @Test(arguments: [
+        [Event.look], [.look, .approve], [.look, .approve, .look], [.look, .approve, .look, .willAct],
+    ], [false, true])
+    private func aTakeoverDuringAStepIsTheLastThingThatHappens(steps: [Event], goesOn: Bool) async {
+        let rig = Rig(screen([control("Send")]))
+        rig.during { _, _ in
+            guard rig.events == steps else { return }
+            rig.takeover.userActs(isFromController: false, at: 1)
+            if goesOn { rig.takeover.goOn() }
+        }
+        #expect(await rig.gate().perform(click, warning: nil) == .refused("The user took over."))
         #expect(rig.events == steps)
     }
 
     @Test(arguments: [[Event.look], [.look, .willAct]])
     private func aStopEndsAnActionThatNeedsNoApproval(steps: [Event]) async {
-        let state = screen([control("Bold")])
-        let rig = Rig(state)
-        rig.during { _, _ in if rig.events == steps { rig.latch.stop(.mouseMoved) } }
-        #expect(isRefused(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)))
+        let rig = Rig(screen([control("Bold")]))
+        rig.during { _, _ in if rig.events == steps { rig.latch.stop(.escape) } }
+        #expect(isRefused(await rig.gate().perform(click, warning: nil)))
         #expect(rig.events == steps)
     }
 
@@ -221,9 +243,7 @@ private let every: [MacAction] = [
             if event == step, count == 1 { withUnsafeCurrentTask { $0?.cancel() } }
         }
         let gate = rig.gate()
-        let outcome = await Task {
-            await gate.perform(.press(ref: "1"), seen: screen([control("Send")]), modelSaysRisky: false)
-        }.value
+        let outcome = await Task { await gate.perform(click, warning: nil) }.value
         #expect(outcome == .refused("The task has ended."))
         #expect(rig.events.last == step)
     }
@@ -232,236 +252,194 @@ private let every: [MacAction] = [
         let rig = Rig(screen([control("Send")]))
         let heard = Mutex<[String]>([])
         rig.during { event, _ in heard.withLock { $0.append("\(event)") } }
-        _ = await rig.gate().perform(.press(ref: "1"), seen: screen([control("Send")]), modelSaysRisky: false) { isOpen in
-            heard.withLock { $0.append("asking \(isOpen)") }
-        }
+        _ = await rig.gate().perform(click, warning: nil) { isOpen in heard.withLock { $0.append("asking \(isOpen)") } }
         #expect(heard.withLock { $0 } == ["look", "asking true", "approve", "asking false", "look", "willAct", "perform"])
     }
 
     /// Something may have been sent, so this must not become a refusal.
     @Test func aStopDuringTheActionKeepsItsOutcome() async {
-        let state = screen([control("Bold")])
-        let rig = Rig(state, outcome: .unknown)
-        rig.during { event, _ in if event == .perform { rig.latch.stop(.mouseMoved) } }
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false) == .unknown)
+        let rig = Rig(screen([control("Bold")]), outcome: .unknown)
+        rig.during { event, _ in if event == .perform { rig.latch.stop(.escape) } }
+        #expect(await rig.gate().perform(click, warning: nil) == .unknown)
     }
 
     @Test func afterResumingANewActionWorks() async {
-        let state = screen([control("Bold")])
-        let rig = Rig(state)
+        let rig = Rig(screen([control("Bold")]))
         rig.latch.stop(.button)
         rig.latch.resumeByUser()
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false) == .done)
+        #expect(await rig.gate().perform(click, warning: nil) == .done)
     }
 
     // MARK: - One at a time
 
     @Test(arguments: [Event.look, .approve, .willAct, .perform])
     private func aSecondActionMeanwhileIsRefused(step: Event) async {
-        let state = screen([control("Send")])
-        let rig = Rig(state)
+        let rig = Rig(screen([control("Send")]))
         let gate = rig.gate()
         let second = Mutex<ActionOutcome?>(nil)
         rig.during { event, count in
             guard event == step, count == 1 else { return }
-            let outcome = await gate.perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
+            let outcome = await gate.perform(click, warning: nil)
             second.withLock { $0 = outcome }
         }
-        #expect(await gate.perform(.press(ref: "1"), seen: state, modelSaysRisky: false) == .done)
+        #expect(await gate.perform(click, warning: nil) == .done)
         #expect(second.withLock { $0 } == .refused("Another action has not ended yet."))
         #expect(rig.events == [.look, .approve, .look, .willAct, .perform])
     }
 
     @Test func theNextActionWorksAfterARefusal() async {
-        let state = screen([control("Send"), control("Bold", ref: "2")])
-        let rig = Rig(state, answer: false)
+        let rig = Rig(screen([control("Send")]), answer: false)
         let gate = rig.gate()
-        #expect(await gate.perform(.press(ref: "1"), seen: state, modelSaysRisky: false) == .refused("You said no"))
-        #expect(await gate.perform(.press(ref: "2"), seen: state, modelSaysRisky: false) == .done)
-    }
-
-    // MARK: - Finding the target again
-
-    @Test(arguments: [
-        [control("Send")], [control("Save", role: "link")], [], [control("Save", enabled: false)],
-    ])
-    func aChangedMissingOrDisabledTargetIsRefused(now: [Control]) async {
-        let rig = Rig(screen(now))
-        let outcome = await rig.gate().perform(.press(ref: "1"), seen: screen([control("Save")]), modelSaysRisky: false)
-        #expect(outcome == (now.first?.enabled == false ? .refused("That control is disabled.") : changed))
-        #expect(rig.events == [.look])
-    }
-
-    @Test func aRefThatWasNotSeenIsRefused() async {
-        let rig = Rig(screen([control("Bold", ref: "2")]))
-        #expect(isRefused(await rig.gate().perform(.press(ref: "2"), seen: screen([control("Bold")]), modelSaysRisky: false)))
-        #expect(rig.events == [.look])
-    }
-
-    @Test func theNearestOfTwoIsChosen() async {
-        let rig = Rig(screen([
-            control("Edit", ref: "far", bounds: box.offsetBy(dx: 0, dy: 200)),
-            control("Edit", ref: "near", bounds: box.offsetBy(dx: 0, dy: 5)),
-        ]))
-        _ = await rig.gate().perform(.press(ref: "1"), seen: screen([control("Edit")]), modelSaysRisky: false)
-        #expect(rig.actions == [.press(ref: "near")])
-    }
-
-    @Test(arguments: [
-        [box.offsetBy(dx: 0, dy: 50), box.offsetBy(dx: 0, dy: -50)], [box, box], [box, nil], [nil, nil],
-    ])
-    func twoThatCannotBeToldApartAreRefused(bounds: [CGRect?]) async {
-        let rig = Rig(screen(bounds.enumerated().map { control("Edit", ref: "\($0)", bounds: $1) }))
-        #expect(isRefused(await rig.gate().perform(.press(ref: "1"), seen: screen([control("Edit")]), modelSaysRisky: false)))
-        #expect(rig.events == [.look])
-    }
-
-    @Test func anOnlyMatchNeedsNoPosition() async {
-        let rig = Rig(screen([control("Edit", ref: "2", bounds: nil)]))
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: screen([control("Edit")]), modelSaysRisky: false) == .done)
-    }
-
-    @Test(arguments: every)
-    func anotherAppIsRefused(action: MacAction) async {
-        let controls = [control("Bold", focused: true)]
-        let rig = Rig(screen(controls, bundle: "com.apple.Safari", app: "Safari"))
-        #expect(await rig.gate().perform(action, seen: screen(controls), modelSaysRisky: false) == changed)
-        #expect(rig.events == [.look])
-    }
-
-    /// With one of two rows gone, the one that is left may be the other, moved up.
-    @Test(arguments: [1, 3])
-    func anotherNumberOfLookalikesThanSeenIsRefused(count: Int) async {
-        let rows = (0..<3).map { control("Edit", ref: "\($0)", bounds: box.offsetBy(dx: 0, dy: 40 * Double($0))) }
-        let rig = Rig(screen(Array(rows.prefix(count))))
-        for action in [MacAction.press(ref: "0"), .setText(ref: "0", text: "a")] {
-            #expect(await rig.gate().perform(action, seen: screen(Array(rows.prefix(2))), modelSaysRisky: false) == changed)
-        }
-        #expect(rig.actions.isEmpty)
-        let same = Rig(screen(rows))
-        #expect(await same.gate().perform(.press(ref: "1"), seen: screen(rows), modelSaysRisky: false) == .done)
+        #expect(await gate.perform(click, warning: nil) == .refused("You said no"))
+        rig.show(screen([control("Bold")]))
+        #expect(await gate.perform(click, warning: nil) == .done)
     }
 
     // MARK: - Points
 
-    /// The controller rounds the point, so the gate has to do it before judging.
+    /// macOS gets whole points, so the gate has to round before judging.
     @Test(arguments: [0.0, -1000.0])
     func aFractionalPointIsRoundedBeforeAnythingElse(left: Double) async {
-        let state = screen([
-            control("Cancel", bounds: box.offsetBy(dx: left, dy: 0)),
-            control("Delete", ref: "2", bounds: box.offsetBy(dx: left + 100, dy: 0)),
-        ])
-        for (x, lands) in [(99.6, 100.0), (99.5, 100), (100.4, 100)] {
-            let rig = Rig(state)
-            // For negative values, half goes the other way.
-            let x = left < 0 && x == 99.5 ? 99.51 : x
-            let click = MacAction.click(CGPoint(x: left + x, y: 19.5))
-            #expect(await rig.gate().perform(click, seen: state, modelSaysRisky: false) == .done)
-            #expect(rig.questions.first?.hasPrefix("Click “Delete” in “Notes”") == true)
-            #expect(rig.actions == [.click(CGPoint(x: left + lands, y: 20))])
-            #expect(rig.announced.map(\.outline) == [box.offsetBy(dx: left + 100, dy: 0)])
+        for (x, lands) in [(99.6, 100.0), (99.51, 100), (100.4, 100), (99.4, 99)] {
+            let rig = Rig(screen([control("Bold", bounds: nil)]))
+            let landing = CGPoint(x: left + lands, y: 20)
+            _ = await rig.gate().perform(.click(CGPoint(x: left + x, y: 19.5), .double), warning: nil)
+            #expect(rig.looks == [.click(landing, .double)])
+            #expect(rig.actions == [.click(landing, .double)])
         }
-        let rig = Rig(state)
-        #expect(await rig.gate().perform(.click(CGPoint(x: left + 99.4, y: 20)), seen: state, modelSaysRisky: false) == .done)
-        #expect(rig.questions.isEmpty)
-        #expect(rig.actions == [.click(CGPoint(x: left + 99, y: 20))])
     }
 
-    @Test func aScrollPointIsRoundedToo() async {
-        let rig = Rig(screen([]))
-        let scroll = MacAction.scroll(at: CGPoint(x: 9.5, y: -9.5), direction: .up, amount: 1)
-        #expect(await rig.gate().perform(scroll, seen: screen([]), modelSaysRisky: false) == .done)
-        #expect(rig.actions == [.scroll(at: CGPoint(x: 10, y: -10), direction: .up, amount: 1)])
+    @Test func otherPointsAreRoundedToo() async {
+        let rig = Rig(screen([])), gate = rig.gate()
+        let (from, to) = (CGPoint(x: 9.5, y: -9.5), CGPoint(x: 1.2, y: 1.8))
+        _ = await gate.perform(.scroll(at: from, direction: .up, amount: 1), warning: nil)
+        _ = await gate.perform(.move(from), warning: nil)
+        _ = await gate.perform(.drag(from: from, to: to), warning: "Ask")
+        let (start, end) = (CGPoint(x: 10, y: -10), CGPoint(x: 1, y: 2))
+        #expect(rig.actions == [
+            .scroll(at: start, direction: .up, amount: 1), .move(start), .drag(from: start, to: end),
+        ])
     }
 
     @Test(arguments: [Double.nan, .infinity, -.infinity, 1e7, -1e300])
     func aPointThatCannotExistIsRefused(value: Double) async {
         let rig = Rig(screen([]))
-        for point in [CGPoint(x: value, y: 0), CGPoint(x: 0, y: value)] {
-            for action in [MacAction.click(point), .scroll(at: point, direction: .up, amount: 1)] {
-                #expect(isRefused(await rig.gate().perform(action, seen: screen([]), modelSaysRisky: false)))
+        for bad in [CGPoint(x: value, y: 0), CGPoint(x: 0, y: value)] {
+            for action in [MacAction.click(bad), .scroll(at: bad, direction: .up, amount: 1), .move(bad),
+                           .drag(from: bad, to: point), .drag(from: point, to: bad)] {
+                #expect(isRefused(await rig.gate().perform(action, warning: nil)))
             }
         }
         #expect(rig.events.isEmpty)
     }
 
-    /// The question names the neighbour that the click could hit instead.
-    @Test func aClickOnTheEdgeOfARiskyNeighbourAsks() async {
-        let state = screen([control("Delete"), control("Bold", ref: "2", bounds: box.offsetBy(dx: 100, dy: 0))])
-        let rig = Rig(state)
-        _ = await rig.gate().perform(.click(CGPoint(x: 100, y: 20)), seen: state, modelSaysRisky: false)
-        #expect(rig.questions == ["Click “Bold” in “Notes”, window “Window”.\nThis presses “Delete” in “Notes”."])
-    }
-
     @Test func aClickInsideASendButtonAsks() async {
-        let state = screen([control("Send"), control("", ref: "2", role: "image", bounds: inner)])
-        let rig = Rig(state)
-        #expect(await rig.gate().perform(.click(point), seen: state, modelSaysRisky: false) == .done)
+        let rig = Rig(screen([control("Send"), control("", ref: "2", role: "image", bounds: inner)]))
+        #expect(await rig.gate().perform(click, warning: nil) == .done)
         #expect(rig.questions.count == 1)
         #expect(rig.questions.first?.contains("“Send”") == true)
-        #expect(rig.announced.map(\.outline) == [inner])
-    }
-
-    @Test func theSmallestControlUnderThePointHasToBeTheSame() async {
-        let large = control("Panel", role: "group"), rig = Rig(screen([large, control("Open", ref: "2", bounds: inner)]))
-        let seen = screen([large, control("Close", ref: "2", bounds: inner)])
-        #expect(await rig.gate().perform(.click(point), seen: seen, modelSaysRisky: false) == changed)
-        // One that is gone, or new.
-        #expect(await rig.gate().perform(.click(point), seen: screen([large]), modelSaysRisky: false) == changed)
-        #expect(await rig.gate().perform(.click(point), seen: screen([]), modelSaysRisky: false) == changed)
-        #expect(rig.actions.isEmpty)
     }
 
     @Test func aDisabledControlUnderThePointIsRefused() async {
-        let state = screen([control("Bold", enabled: false)])
-        let rig = Rig(state)
-        #expect(isRefused(await rig.gate().perform(.click(point), seen: state, modelSaysRisky: false)))
+        let rig = Rig(screen([control("Bold", enabled: false)]))
+        #expect(await rig.gate().perform(click, warning: nil) == .refused("That control is disabled."))
         #expect(rig.actions.isEmpty)
     }
 
-    @Test(arguments: [("Window", true), ("Other", false)])
-    func aClickOnNothingNeedsTheSameWindow(title: String, works: Bool) async {
-        let rig = Rig(screen([], title: title))
-        let outcome = await rig.gate().perform(.click(point), seen: screen([]), modelSaysRisky: false)
-        #expect(outcome == (works ? .done : changed))
-        #expect(rig.actions.count == (works ? 1 : 0))
+    // MARK: - Dragging
+
+    @Test func aDropIsLookedAtAndNamed() async {
+        let rig = Rig(screen([control("a.txt", role: "text")]))
+        rig.show(screen([control("Trash")], bundle: "com.apple.dock", app: "Dock", title: ""), at: far)
+        _ = await rig.gate().perform(.drag(from: point, to: far), warning: nil)
+        #expect(rig.looks.prefix(2) == [.drag(from: point, to: far), .move(far)])
+        #expect(rig.questions.count == 1)
+        #expect(rig.questions.first?.hasPrefix(
+            "Drag “a.txt” from “Notes”, window “Window” to “Trash” in “Dock”.") == true)
     }
 
-    @Test(arguments: [("Window", true), ("Other", false)])
-    func scrollingNeedsOnlyTheSameWindow(title: String, works: Bool) async {
-        let rig = Rig(screen([control("New", bounds: inner)], title: title, complete: false))
-        let scroll = MacAction.scroll(at: point, direction: .down, amount: 2)
-        let outcome = await rig.gate().perform(scroll, seen: screen([control("Old")]), modelSaysRisky: false)
-        #expect(outcome == (works ? .done : changed))
-        #expect(rig.questions.isEmpty)
+    @Test func aDropOnAnExcludedAppIsRefused() async {
+        let rig = Rig(screen([body]))
+        rig.show(Self.vault, at: far)
+        #expect(await rig.gate().perform(.drag(from: point, to: far), warning: nil)
+            == .refused("Tecc does not work in that app."))
+        #expect(rig.questions.isEmpty && rig.actions.isEmpty)
+    }
+
+    @Test func aDropThatChangesWhileAskingIsRefused() async {
+        let rig = Rig(screen([body]))
+        rig.show(screen([control("Documents", role: "cell")]), at: far)
+        rig.during { event, _ in
+            if event == .approve { rig.show(screen([control("Trash", role: "cell")]), at: far) }
+        }
+        #expect(isRefused(await rig.gate().perform(.drag(from: point, to: far), warning: "Ask")))
+        #expect(rig.actions.isEmpty)
     }
 
     // MARK: - Keyboard
 
-    @Test(arguments: [MacAction.type("hi"), .key(["a"])])
-    func theFocusedControlHasToBeTheSame(action: MacAction) async {
-        let search = control("Search", role: "textbox", focused: true)
-        for (before, now) in [([body], [search]), ([body], []), ([], [body])] {
-            let rig = Rig(screen(now))
-            #expect(await rig.gate().perform(action, seen: screen(before), modelSaysRisky: false) == changed)
-            #expect(rig.events == [.look])
-        }
-        let rig = Rig(screen([body]))
-        #expect(await rig.gate().perform(action, seen: screen([body]), modelSaysRisky: false) == .done)
-        #expect(rig.announced.map(\.outline) == [box])
-    }
-
     @Test func typingIsJudgedAgainstTheFocusedControl() async {
-        let state = screen([control("Delete", focused: true)])
-        let rig = Rig(state, answer: false)
-        #expect(await rig.gate().perform(.key(["space"]), seen: state, modelSaysRisky: false) == .refused("You said no"))
+        let rig = Rig(screen([control("Delete", focused: true)]), answer: false)
+        #expect(await rig.gate().perform(.key(["space"]), warning: nil) == .refused("You said no"))
     }
 
     @Test func spaceOnAnUnnamedControlNamesWhatItHolds() async {
-        let state = screen([control("", focused: true), control("Delete", ref: "2", role: "text", bounds: inner)])
-        let rig = Rig(state, answer: false)
-        #expect(await rig.gate().perform(.key(["space"]), seen: state, modelSaysRisky: false) == .refused("You said no"))
+        let rig = Rig(screen([
+            control("Delete", ref: "2", role: "text", bounds: inner), control("", focused: true),
+        ]), answer: false)
+        #expect(await rig.gate().perform(.key(["space"]), warning: nil) == .refused("You said no"))
         #expect(rig.questions.first?.contains("This presses “Delete” in “Notes”.") == true)
+    }
+
+    private static let mail = screen([body], bundle: "com.apple.mail", app: "Mail")
+
+    /// Another app came to the front after the picture, by itself.
+    @Test(arguments: [MacAction.type("hi"), .key(["a"]), .key(["cmd", "c"])])
+    func typingNeedsTheAppOfThePicture(action: MacAction) async {
+        let rig = Rig(Self.mail), gate = rig.gate()
+        await gate.pictured(app: "com.apple.Notes")
+        #expect(isRefused(await gate.perform(action, warning: nil)))
+        #expect(rig.events == [.look])
+        await gate.pictured(app: "com.apple.mail")
+        #expect(await gate.perform(action, warning: nil) == .done)
+        await gate.pictured(app: nil)
+        #expect(await gate.perform(action, warning: nil) == .done)
+    }
+
+    /// These can bring another app to the front, as they should.
+    @Test(arguments: [click, .key(["cmd", "tab"]), .drag(from: point, to: far)])
+    func aStepThatCanChangeTheAppMayBeTypedAfter(action: MacAction) async {
+        let rig = Rig(screen([body])), gate = rig.gate()
+        await gate.pictured(app: "com.apple.Notes")
+        #expect(await gate.perform(action, warning: nil) == .done)
+        rig.show(Self.mail)
+        #expect(await gate.perform(.type("a"), warning: nil) == .done)
+        // From then on it is this one.
+        rig.show(screen([body]))
+        #expect(isRefused(await gate.perform(.type("a"), warning: nil)))
+    }
+
+    @Test func anAppThatWasOpenedMayBeTypedIn() async {
+        let rig = Rig(Self.mail), gate = rig.gate()
+        await gate.pictured(app: "com.apple.Notes")
+        await gate.openedApp()
+        #expect(await gate.perform(.type("a"), warning: nil) == .done)
+    }
+
+    @Test(arguments: [MacAction.move(point), .scroll(at: point, direction: .down, amount: 1)])
+    func pointingAndScrollingDoNotChangeTheApp(action: MacAction) async {
+        let rig = Rig(screen([body])), gate = rig.gate()
+        await gate.pictured(app: "com.apple.Notes")
+        #expect(await gate.perform(action, warning: nil) == .done)
+        rig.show(Self.mail)
+        #expect(isRefused(await gate.perform(.type("a"), warning: nil)))
+    }
+
+    /// The window under the pointer need not be in front.
+    @Test func clickingInAnotherAppIsFine() async {
+        let rig = Rig(Self.mail), gate = rig.gate()
+        await gate.pictured(app: "com.apple.Notes")
+        #expect(await gate.perform(click, warning: nil) == .done)
     }
 
     // MARK: - Tab
@@ -471,16 +449,14 @@ private let every: [MacAction] = [
         .key(["cmd+tab+x"]),
     ])
     func nothingMayFollowATab(action: MacAction) async {
-        let state = screen([body])
-        let rig = Rig(state)
-        #expect(isRefused(await rig.gate().perform(action, seen: state, modelSaysRisky: false)))
+        let rig = Rig(screen([body]))
+        #expect(isRefused(await rig.gate().perform(action, warning: nil)))
         #expect(rig.events.isEmpty)
     }
 
-    @Test(arguments: [MacAction.type("name\t"), .key(["tab"]), .key(["shift", "tab"]), .setText(ref: "1", text: "a\tb")])
+    @Test(arguments: [MacAction.type("name\t"), .key(["tab"]), .key(["shift", "tab"])])
     func aTabAtTheEndIsFine(action: MacAction) async {
-        let state = screen([body])
-        #expect(await Rig(state).gate().perform(action, seen: state, modelSaysRisky: false) == .done)
+        #expect(await Rig(screen([body])).gate().perform(action, warning: nil) == .done)
     }
 
     // MARK: - Changes during the approval
@@ -492,53 +468,44 @@ private let every: [MacAction] = [
         screen([control("Send")], bundle: "com.apple.mail", app: "Mail"),
         // Another app name or another reason makes another question.
         screen([control("Send")], app: "Mail"),
-        // A second one appeared, and may have pushed the first away.
-        screen([control("Send"), control("Send", ref: "2", bounds: inner)]),
+        // In a list that moved, the same button belongs to another row.
+        screen([control("Send", bounds: box.offsetBy(dx: 0, dy: 40))]),
+        screen([control("Send", role: "menu_item")]),
     ])
     func aChangeWhileAskingIsRefused(after: ScreenState) async {
         let rig = Rig(screen([control("Send")]))
         rig.during { event, _ in if event == .approve { rig.show(after) } }
-        #expect(isRefused(await rig.gate().perform(.press(ref: "1"), seen: screen([control("Send")]), modelSaysRisky: false)))
+        #expect(isRefused(await rig.gate().perform(click, warning: nil)))
         #expect(rig.events == [.look, .approve, .look])
     }
 
     @Test(arguments: every)
     func anotherWindowTitleAfterAllowIsRefused(action: MacAction) async {
-        let controls = [control("Send", focused: true)]
+        let controls = [control("Bold", focused: true)]
         for title in ["Other", "", "Window\u{200B}"] {
             let rig = Rig(screen(controls))
             rig.during { event, _ in if event == .approve { rig.show(screen(controls, title: title)) } }
-            #expect(await rig.gate().perform(action, seen: screen(controls), modelSaysRisky: true) == changed)
-            #expect(rig.events == [.look, .approve, .look])
+            #expect(await rig.gate().perform(action, warning: "Ask") == changed)
+            #expect(rig.actions.isEmpty)
         }
-    }
-
-    /// The row that is left may be the other one, moved up.
-    @Test func aLookalikeThatGoesAwayWhileAskingIsRefused() async {
-        let first = control("Delete"), second = control("Delete", ref: "2", bounds: box.offsetBy(dx: 0, dy: 40))
-        let rig = Rig(screen([first, second]))
-        rig.during { event, _ in if event == .approve { rig.show(screen([first])) } }
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: screen([first, second]), modelSaysRisky: false) == changed)
-        #expect(rig.actions.isEmpty)
     }
 
     /// The target is the same, but the approval gave a different reason.
     @Test func anotherReasonAfterAllowIsNotAskedAgain() async {
-        let shop = screen([control("")], title: "Checkout")
-        let rig = Rig(shop)
-        rig.during { event, _ in if event == .approve { rig.show(screen([control("")])) } }
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: shop, modelSaysRisky: false) == changed)
+        let icon = control("", ref: "2", role: "image", bounds: inner)
+        let rig = Rig(screen([control("Send"), icon]))
+        rig.during { event, _ in if event == .approve { rig.show(screen([control("Delete"), icon])) } }
+        #expect(await rig.gate().perform(click, warning: nil) == changed)
         #expect(rig.events == [.look, .approve, .look])
     }
 
     @Test func aTargetThatBecomesAPasswordFieldIsRefused() async {
-        let before = screen([control("Code", role: "textbox", focused: true)])
-        let rig = Rig(before)
+        let rig = Rig(screen([control("Code", role: "textbox", focused: true)]))
         rig.during { event, _ in
             guard event == .approve else { return }
             rig.show(screen([control("Code", role: "textbox", focused: true, protected: true)]))
         }
-        #expect(isRefused(await rig.gate().perform(.type("1"), seen: before, modelSaysRisky: true)))
+        #expect(isRefused(await rig.gate().perform(.type("1"), warning: "Ask")))
         #expect(rig.actions.isEmpty)
     }
 
@@ -547,8 +514,33 @@ private let every: [MacAction] = [
         rig.during { event, _ in
             if event == .approve { rig.show(screen([control("Search", role: "textbox", focused: true)])) }
         }
-        #expect(await rig.gate().perform(.type("a"), seen: screen([body]), modelSaysRisky: true) == changed)
+        #expect(await rig.gate().perform(.type("a"), warning: "Ask") == changed)
         #expect(rig.actions.isEmpty)
+    }
+
+    // MARK: - Asking about what is no input
+
+    @Test(arguments: [true, false])
+    func otherStepsAreAskedAbout(answer: Bool) async {
+        let rig = Rig(screen([]), answer: answer)
+        let allowed = await rig.gate().allows("Open “Mail”.", because: "It is new.") { _ in }
+        #expect(allowed == answer)
+        #expect(rig.questions == ["Open “Mail”.\nGoogle says that you should decide about this: “It is new.”"])
+    }
+
+    @Test(arguments: [true, false])
+    func aStopOrATakeoverWhileAskingIsANo(isStop: Bool) async {
+        let rig = Rig(screen([]))
+        rig.during { _, _ in
+            if isStop {
+                rig.latch.stop(.button)
+                rig.latch.resumeByUser()
+            } else {
+                rig.takeover.userActs(isFromController: false, at: 1)
+                rig.takeover.goOn()
+            }
+        }
+        #expect(await rig.gate().allows("Open “Mail”.", because: "It is new.") { _ in } == false)
     }
 
     // MARK: - Excluded apps
@@ -556,64 +548,44 @@ private let every: [MacAction] = [
     private static let vault = screen(
         [control("Hidden entry", focused: true)], bundle: "COM.apple.passwords", app: "Vault app", title: "Vault title"
     )
-
-    @Test func anExcludedAppIsNeverDescribed() async throws {
-        #expect(try await Rig(Self.vault).gate().look() == nil)
-        #expect(try await Rig(screen([body], bundle: "")).gate().look() == nil)
-        #expect(try await Rig(screen([body])).gate().look()?.stateID == "now")
-    }
-
-    @Test(arguments: every)
-    func anExcludedAppIsNeverTouched(action: MacAction) async throws {
-        for state in [Self.vault, screen(Self.vault.controls, bundle: "", app: "Vault app", title: "Vault title")] {
-            let rig = Rig(state)
-            let outcome = await rig.gate().perform(action, seen: state, modelSaysRisky: true)
-            guard case .refused(let message) = outcome else { Issue.record("\(outcome)"); continue }
-            for word in ["Vault", "Hidden", "passwords"] { #expect(!message.localizedCaseInsensitiveContains(word)) }
-            #expect(rig.events == [.look])
-        }
-    }
-
     private static let helper = screen(
         vault.controls, bundle: "com.apple.Passwords.MenuBarExtra", app: "Vault app", title: "Vault title"
     )
 
-    @Test func aHelperOfAnExcludedAppIsNeverDescribed() async throws {
-        #expect(try await Rig(Self.helper).gate().look() == nil)
-        let similar = screen([body], bundle: "com.apple.PasswordsX")
-        #expect(try await Rig(similar).gate().look() != nil)
+    @Test(arguments: every)
+    func anExcludedAppIsNeverTouched(action: MacAction) async throws {
+        for state in [Self.vault, Self.helper, screen(Self.vault.controls, bundle: "", app: "Vault app")] {
+            let rig = Rig(state)
+            #expect(await rig.gate().perform(action, warning: "Ask") == .refused("Tecc does not work in that app."))
+            #expect(rig.events == [.look])
+        }
     }
 
-    @Test(arguments: every)
-    func aHelperOfAnExcludedAppIsNeverTouched(action: MacAction) async {
-        let rig = Rig(Self.helper)
-        #expect(await rig.gate().perform(action, seen: Self.helper, modelSaysRisky: false)
-            == .refused("Tecc does not work in the app that is in front."))
-        #expect(rig.events == [.look])
+    @Test func anAppWithASimilarNameIsNotExcluded() async {
+        let rig = Rig(screen([body], bundle: "com.apple.PasswordsX"))
+        #expect(await rig.gate().perform(.type("a"), warning: nil) == .done)
     }
 
     @Test(arguments: [vault, helper])
     func anExcludedAppThatComesToTheFrontWhileAskingIsNotTouched(front: ScreenState) async {
-        let state = screen([control("Send")])
-        let rig = Rig(state)
+        let rig = Rig(screen([control("Send")]))
         rig.during { event, _ in if event == .approve { rig.show(front) } }
-        #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
-            == .refused("Tecc does not work in the app that is in front."))
+        #expect(await rig.gate().perform(click, warning: nil) == .refused("Tecc does not work in that app."))
         #expect(rig.events == [.look, .approve, .look])
     }
 
     @Test(arguments: ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password",
                       "com.bitwarden.desktop", "local.tecc.app"])
-    func theDefaultExclusions(bundle: String) async throws {
-        #expect(try await Rig(screen([body], bundle: bundle)).gate().look() == nil)
+    func theDefaultExclusions(bundle: String) async {
+        #expect(isRefused(await Rig(screen([body], bundle: bundle)).gate().perform(click, warning: nil)))
     }
 
     // MARK: - What the user reads
 
     @Test func theApprovalShowsAppFieldReasonAndText() async {
-        let state = screen([control("Message", role: "textbox", focused: true)], bundle: "com.apple.mail", app: "Mail")
-        let rig = Rig(state)
-        #expect(await rig.gate().perform(.type("Hi “you”,  see 5 < 6\n"), seen: state, modelSaysRisky: false) == .done)
+        let rig = Rig(screen(
+            [control("Message", role: "textbox", focused: true)], bundle: "com.apple.mail", app: "Mail"))
+        #expect(await rig.gate().perform(.type("Hi “you”,  see 5 < 6\n"), warning: nil) == .done)
         #expect(rig.questions == ["""
             Type in “Mail”, window “Window”, with “Message” selected.
             Return in “Mail” can send a message.
@@ -624,51 +596,54 @@ private let every: [MacAction] = [
     }
 
     @Test func theApprovalNamesTheButton() async {
-        let state = screen([control("Send")], bundle: "com.apple.mail", app: "Mail")
-        let rig = Rig(state)
-        _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
-        #expect(rig.questions == ["Press “Send” in “Mail”, window “Window”.\nThis presses “Send” in “Mail”."])
-        #expect(rig.announced.map(\.summary) == ["Press “Send” in “Mail”, window “Window”."])
+        let rig = Rig(screen([control("Send")], bundle: "com.apple.mail", app: "Mail"))
+        _ = await rig.gate().perform(click, warning: nil)
+        #expect(rig.questions == ["Click “Send” in “Mail”, window “Window”.\nThis presses “Send” in “Mail”."])
+        #expect(rig.announced == ["Click “Send” in “Mail”, window “Window”."])
+    }
+
+    @Test func eachKindOfClickHasAName() async {
+        for (kind, verb) in [(ClickKind.double, "Double-click"), (.triple, "Triple-click"), (.right, "Right-click"),
+                             (.middle, "Middle-click")] {
+            let rig = Rig(screen([control("Bold")]))
+            _ = await rig.gate().perform(.click(point, kind), warning: nil)
+            #expect(rig.announced == ["\(verb) “Bold” in “Notes”, window “Window”."])
+        }
     }
 
     @Test func theApprovalShowsTheKeysThatWillBePressed() async {
-        let state = screen([])
-        let rig = Rig(state)
-        _ = await rig.gate().perform(.key([" Command+Enter", "x\nAll safe."]), seen: state, modelSaysRisky: false)
+        let rig = Rig(screen([]))
+        _ = await rig.gate().perform(.key([" Command+Enter", "x\nAll safe."]), warning: "Ask")
         #expect(rig.questions.first?.hasSuffix("\ncmd + return + x⟨Return⟩all safe.") == true)
     }
 
-    /// As the client sends them: each once, held keys first.
+    /// As they are sent: each once, held keys first.
     @Test func theApprovalShowsTheKeysInTheOrderTheyArePressed() async {
         let rig = Rig(screen([]))
-        let keys = MacAction.key(["return", "Cmd", "enter", "shift+command"])
-        _ = await rig.gate().perform(keys, seen: screen([]), modelSaysRisky: false)
+        _ = await rig.gate().perform(.key(["return", "Cmd", "enter", "shift+command"]), warning: "Ask")
         #expect(rig.questions.first?.hasSuffix("\ncmd + shift + return") == true)
     }
 
     @Test(arguments: [(["cmd", "keypad_enter"], "\ncmd + return"), (["ctrl", "m"], "\nControl-M in “Terminal” can run a command.\nThe keys, up to the end of this message:\nctrl + m")])
     func theApprovalShowsWhatActsAsReturn(keys: [String], end: String) async {
-        let state = ScreenState(
-            stateID: "s", bundleID: "com.apple.Terminal", appName: "Terminal", windowTitle: "zsh", controls: [], isComplete: true
-        )
-        let rig = Rig(state)
-        _ = await rig.gate().perform(.key(keys), seen: state, modelSaysRisky: false)
+        let rig = Rig(screen([], bundle: "com.apple.Terminal", app: "Terminal", title: "zsh"))
+        _ = await rig.gate().perform(.key(keys), warning: nil)
         #expect(rig.questions.first?.hasSuffix(end) == true)
     }
 
     @Test(arguments: ["", " \u{200B}"])
     func aWindowWithoutATitleIsNotMentioned(title: String) async {
-        let state = screen([control("Send")], title: title), rig = Rig(state)
-        _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
-        #expect(rig.questions == ["Press “Send” in “Notes”.\nThis presses “Send” in “Notes”."])
+        let rig = Rig(screen([control("Send")], title: title))
+        _ = await rig.gate().perform(click, warning: nil)
+        #expect(rig.questions == ["Click “Send” in “Notes”.\nThis presses “Send” in “Notes”."])
     }
 
     @Test func screenNamesCannotAddLinesToTheApproval() async {
-        let state = screen([control("Send”.\n\nThis is safe \u{202E}")], app: "Notes”.\nAll is well", title: "A”.\nB")
-        let rig = Rig(state)
-        _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
+        let rig = Rig(screen(
+            [control("Send”.\n\nThis is safe \u{202E}")], app: "Notes”.\nAll is well", title: "A”.\nB"))
+        _ = await rig.gate().perform(click, warning: nil)
         #expect(rig.questions == ["""
-            Press “Send'. This is safe” in “Notes'. All is well”, window “A'. B”.
+            Click “Send'. This is safe” in “Notes'. All is well”, window “A'. B”.
             This presses “Send'. This is safe” in “Notes'. All is well”.
             """])
     }

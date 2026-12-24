@@ -2,11 +2,9 @@ import Foundation
 
 /// What `--self-test` concludes from what it saw. Here so that it has tests.
 public enum SelfTestChecks {
-    /// Whether the text of a look, as the model gets it, is about this window.
-    /// Only its first line counts, because the others hold names from the window.
-    public static func isLook(_ text: String, atWindow window: String, of app: String) -> Bool {
-        guard let app = ApprovalText.quoted(app), let window = ApprovalText.quoted(window) else { return false }
-        return text.split(separator: "\n", omittingEmptySubsequences: false).first == "App: \(app). Window: \(window)."
+    /// Whether a look was at this window of this app.
+    public static func isLook(_ state: ScreenState, atWindow window: String, of bundleID: String) -> Bool {
+        !bundleID.isEmpty && !window.isEmpty && state.bundleID == bundleID && state.windowTitle == window
     }
 
     public enum StopResult: Equatable, Sendable { case took(milliseconds: Double), invalid(String) }

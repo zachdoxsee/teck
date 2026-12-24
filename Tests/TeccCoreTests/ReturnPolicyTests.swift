@@ -152,15 +152,6 @@ private let returns = [
         }
     }
 
-    // MARK: - Setting a field's text
-
-    @Test func aLineBreakThatIsSetFollowsTheFieldItIsSetIn() {
-        let message = control("Message", role: "textbox"), name = control("Name", ref: "2", role: "textbox", focused: true)
-        #expect(isAsk(judge(.setText(ref: "1", text: "a\n"), in: safari, [message, name], target: message)))
-        #expect(judge(.setText(ref: "1", text: "a b"), in: safari, [message, name], target: message) == .allow)
-        #expect(judge(.setText(ref: "2", text: "a\n"), in: safari, [message, name], target: name) == .allow)
-    }
-
     // MARK: - Reasons
 
     @Test func reasonsSayWhatReturnDoes() {

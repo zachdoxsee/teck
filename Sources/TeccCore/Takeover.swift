@@ -9,6 +9,9 @@ public final class Takeover: Sendable {
         /// Tells an old timer that it is out of date.
         var request = 0
         var hasTimer = false
+        /// How long the user had the Mac, and since when they have it now.
+        var taken: TimeInterval = 0
+        var takenSince: TimeInterval?
         var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     }
 
@@ -42,6 +45,24 @@ public final class Takeover: Sendable {
     public var count: Int { state.withLock { $0.turns.takeovers } }
     /// Whether Tecc may act now.
     public var isTeccsTurn: Bool { !latch.isStopped && state.withLock { $0.turns.phase == .working } }
+
+    /// Whether Tecc is waiting for the user to press Continue. Nil when it is
+    /// not waiting for the user at all.
+    public var isPaused: Bool? {
+        state.withLock { state in
+            switch state.turns.phase {
+            case .working, .ended: nil
+            case .givingWay: false
+            case .paused: true
+            }
+        }
+    }
+
+    /// How long the user had the Mac in this request, up to now.
+    var timeTaken: Duration {
+        let now = now()
+        return state.withLock { .seconds($0.taken + ($0.takenSince.map { max(now - $0, 0) } ?? 0)) }
+    }
 
     /// Call when a request starts and when it has ended.
     public func reset() {
@@ -102,8 +123,15 @@ public final class Takeover: Sendable {
     private func change(_ body: (inout GivingWay) -> GivingWay.Change?) {
         // After a stop the user has the Mac anyway, and the bar says so.
         guard !latch.isStopped else { return }
+        let time = now()
         let (change, listeners, timer) = state.withLock { state in
             let change = body(&state.turns)
+            if state.turns.phase == .working {
+                if let since = state.takenSince { state.taken += max(time - since, 0) }
+                state.takenSince = nil
+            } else if state.takenSince == nil {
+                state.takenSince = time
+            }
             let listeners = change == nil ? [] : Array(state.listeners.values)
             if change != nil { state.listeners = [:] }
             var timer: Int?

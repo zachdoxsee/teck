@@ -34,6 +34,21 @@ struct BarTextTests {
         #expect(text.line == "It is at 10:30.")
     }
 
+    @Test func anAnswerStaysWhenTheRequestIsDone() {
+        var text = BarText()
+        text.apply(.says("Let me look."))
+        text.apply(.answers("It is\u{202E} 3 pm."))
+        #expect(text.mode == .answer && text.line == "It is 3 pm.")
+        text.apply(.finished)
+        #expect(text.mode == .answer && text.line == "It is 3 pm.")
+    }
+
+    @Test func anAnswerWithNothingToReadIsNotShown() {
+        var text = BarText()
+        text.apply(.answers("\u{202E}"))
+        #expect(text.mode == .done && text.line == "")
+    }
+
     @Test func aNewRequestBeginsEmpty() {
         var text = BarText()
         text.apply(.says("Old"))
@@ -65,15 +80,6 @@ struct BarTextTests {
         text.apply(.stopped(reason))
         #expect(text.mode == .asking)
         #expect(text.line == "")
-    }
-
-    /// Half a task is done then, which nobody could tell otherwise.
-    @Test(arguments: [StopReason.connectionLost, .controllerEnded])
-    func whatStoppedByItselfIsTold(_ reason: StopReason) {
-        var text = BarText()
-        text.willAct("Something")
-        text.apply(.stopped(reason))
-        #expect(text.mode == .problem && text.line.contains("halfway"))
     }
 
     @Test func aMovedMouseChangesNoWords() {

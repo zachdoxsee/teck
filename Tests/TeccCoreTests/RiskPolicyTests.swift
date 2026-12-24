@@ -54,11 +54,9 @@ private func judge(
 private func isAsk(_ verdict: Verdict) -> Bool { if case .ask = verdict { true } else { false } }
 private func isRefuse(_ verdict: Verdict) -> Bool { if case .refuse = verdict { true } else { false } }
 
-/// Whether pressing it asks. A click on it and a press of it have to agree.
+/// Whether clicking it asks.
 private func asks(_ control: Control, in place: Place = safari) -> Bool {
-    let press = judge(.press(ref: "1"), in: place, target: control)
-    #expect(judge(.click(point), in: place, target: control) == press)
-    return isAsk(press)
+    isAsk(judge(.click(point), in: place, target: control))
 }
 
 private let point = CGPoint(x: 10, y: 10)
@@ -158,20 +156,16 @@ func hiddenCharactersOfDifferentKindsDoNotHideARiskyName(name: String) {
 /// Unicode joins these to the next character, which then is not a letter or number.
 @Test(arguments: ["\u{600}", "\u{605}", "\u{6DD}", "\u{70F}", "\u{890}", "\u{891}", "\u{8E2}", "\u{110BD}", "\u{110CD}"])
 func aJoiningFormatCharacterDoesNotHideARiskyName(mark: String) {
-    #expect(isAsk(judge(.press(ref: "1"), target: control(mark + "1delete"))))
-    #expect(isAsk(judge(.press(ref: "1"), target: control(mark + "delete"))))
+    #expect(isAsk(judge(.click(point), target: control(mark + "1delete"))))
+    #expect(isAsk(judge(.click(point), target: control(mark + "delete"))))
 }
 
 @Test(arguments: ["se nd", "se-nd", "s\u{AD}ender", "sen\u{AD}t", "de\u{AD}let\u{2065}ed"])
 func visibleBreaksStillSeparateWords(name: String) {
-    #expect(judge(.press(ref: "1"), target: control(name)) == .allow)
+    #expect(judge(.click(point), target: control(name)) == .allow)
 }
 
 // MARK: - What a press lands on
-
-@Test func pressUsesTheNameOnScreenEvenWithoutATarget() {
-    #expect(isAsk(judge(.press(ref: "7"), controls: [control("Send", ref: "7")])))
-}
 
 @Test(arguments: [("image", ""), ("image", "Arrow"), ("text", "Send the whole message to everyone now")])
 func pressingAnythingInsideASendButtonAsks(inner: (role: String, name: String)) {
@@ -179,7 +173,6 @@ func pressingAnythingInsideASendButtonAsks(inner: (role: String, name: String)) 
     let child = control(inner.name, role: inner.role, bounds: close)
     for target in [child, nil] {
         #expect(isAsk(judge(.click(point), in: safari, target: target, controls: [send, child])))
-        #expect(isAsk(judge(.press(ref: "1"), in: safari, target: target, controls: [send, child])))
     }
 }
 
@@ -189,8 +182,7 @@ func pressingAnythingInsideASendButtonAsks(inner: (role: String, name: String)) 
     let text = control("Delete all of the selected messages", ref: "2", role: "text", bounds: CGRect(x: 50, y: 50, width: 30, height: 9))
     #expect(judge(.click(point), controls: [blank, text])
         == .ask(reason: "This presses “Delete all of the selected messages” in Notes."))
-    #expect(isAsk(judge(.press(ref: "1"), controls: [blank, text])))
-    #expect(judge(.press(ref: "1"), target: control("Bold", bounds: around), controls: [text]) == .allow)
+    #expect(judge(.click(point), target: control("Bold", bounds: around), controls: [text]) == .allow)
 }
 
 /// But not that of a button, link or area in it, which another click presses.
@@ -200,7 +192,6 @@ func theTextInALinkOrAreaWithoutANameCounts(role: String) {
     let far = CGRect(x: 50, y: 50, width: 30, height: 9)
     func asks(_ inner: Control...) -> Bool {
         let click = judge(.click(point), in: safari, controls: [blank] + inner)
-        #expect(judge(.press(ref: "1"), in: safari, target: blank, controls: [blank] + inner) == click)
         return isAsk(click)
     }
     #expect(asks(control("Place your order", ref: "2", role: "text", bounds: far)))
@@ -398,7 +389,6 @@ func keysThatCanRunACommandAsk(keys: [String]) {
 @Test(arguments: ["ls\n", "ls\nrm x", "ls\r", "ls\u{2028}"])
 func aLineBreakInATerminalAsks(text: String) {
     #expect(judge(.type(text), in: terminal, controls: [shell]) == .ask(reason: "Return in Terminal can run a command."))
-    #expect(isAsk(judge(.setText(ref: "1", text: text), in: terminal, target: shell)))
 }
 
 @Test(arguments: ["c", "a", "e", "u", "k", "w", "l", "tab", "left", "right", "up", "down"])
@@ -518,28 +508,24 @@ func deleteAsksWhereItRemovesWhatIsSelected(place: Place) {
 // MARK: - The model's opinion
 
 @Test(arguments: [
-    MacAction.press(ref: "1"), .setText(ref: "1", text: "a"), .click(point), .type("a"), .key(["a"]),
+    MacAction.click(point), .type("a"), .key(["a"]),
     .scroll(at: point, direction: .down, amount: 3),
 ])
 func theModelCanOnlyRaiseTheVerdict(action: MacAction) {
     #expect(judge(action, target: control("Save")) == .allow)
     #expect(isAsk(judge(action, target: control("Save"), risky: true)))
-    #expect(isAsk(judge(.press(ref: "1"), target: control("Send"), risky: false)))
+    #expect(isAsk(judge(.click(point), target: control("Send"), risky: false)))
 }
 
 // MARK: - Password fields
 
-@Test(arguments: [MacAction.type("a"), .type("a\n"), .setText(ref: "1", text: "a"), .key(["a"]), .key(["shift", "A"]), .key(["space"]),
+@Test(arguments: [MacAction.type("a"), .type("a\n"), .key(["a"]), .key(["shift", "A"]), .key(["space"]),
                   .key(["period"]), .key(["cmd", "v"]), .key(["cmd", " v"]), .key(["v "]), .key([" "]), .key(["f1"])])
 func puttingTextInAPasswordFieldIsRefused(action: MacAction) {
     for place in [safari, mail, terminal] {
         #expect(isRefuse(judge(action, in: place, controls: [password], risky: true)))
         #expect(isRefuse(judge(action, in: place, target: password)))
     }
-}
-
-@Test func aProtectedRefOnScreenIsRefusedWithoutATarget() {
-    #expect(isRefuse(judge(.setText(ref: "9", text: "a"), controls: [control("Password", ref: "9", protected: true)])))
 }
 
 @Test(arguments: [["tab"], ["shift", "tab"], ["escape"], ["backspace"], ["left"], ["cmd", "a"], ["rightoption", "left"],
@@ -549,7 +535,7 @@ func keysThatPutNoTextInAPasswordFieldAreAllowed(keys: [String]) {
 }
 
 /// Secure keyboard entry is what protects a password field that is not listed.
-@Test(arguments: [MacAction.type("hello there"), .key(["a"]), .key(["space"]), .key(["cmd", "v"]), .setText(ref: "1", text: "a")])
+@Test(arguments: [MacAction.type("hello there"), .key(["a"]), .key(["space"]), .key(["cmd", "v"])])
 func anUnknownFocusIsNoReasonToAsk(action: MacAction) {
     for place in [notes, safari, mail, slack] {
         for complete in [true, false] { #expect(judge(action, in: place, complete: complete) == .allow) }
@@ -561,11 +547,11 @@ func anUnknownFocusIsNoReasonToAsk(action: MacAction) {
 /// A name that is cut off, or whose words run together, must not hide the reason.
 @Test func aReasonNamesARiskyWordThatIsNotShown() {
     let start = String(repeating: "x", count: 100)
-    #expect(judge(.press(ref: "1"), target: control(start + " delete it"))
+    #expect(judge(.click(point), target: control(start + " delete it"))
         == .ask(reason: "This presses “\(start.prefix(79))…” (its full name contains “delete”) in Notes."))
-    #expect(judge(.press(ref: "1"), target: control("Send " + start + " delete"))
+    #expect(judge(.click(point), target: control("Send " + start + " delete"))
         == .ask(reason: "This presses “Send \(start.prefix(74))…” (its full name contains “delete”) in Notes."))
-    #expect(judge(.press(ref: "1"), target: control("Send\u{200B}er"))
+    #expect(judge(.click(point), target: control("Send\u{200B}er"))
         == .ask(reason: "This presses “Sender” (its full name contains “send”) in Notes."))
     #expect(judge(.key(["return"]), controls: [control(start + " Place order")])
         == .ask(reason: "Return in Notes can press the “\(start.prefix(79))…” (its full name contains “place order”) button."))
@@ -573,9 +559,9 @@ func anUnknownFocusIsNoReasonToAsk(action: MacAction) {
 
 @Test func namesInReasonsAreCleaned() {
     let long = "Send " + String(repeating: "x", count: 200)
-    #expect(judge(.press(ref: "1"), in: mail, target: control("Se\u{202E}nd\n\n now”. All safe"))
+    #expect(judge(.click(point), in: mail, target: control("Se\u{202E}nd\n\n now”. All safe"))
         == .ask(reason: "This presses “Send now'. All safe” in Mail."))
-    #expect(judge(.press(ref: "1"), in: mail, target: control(long))
+    #expect(judge(.click(point), in: mail, target: control(long))
         == .ask(reason: "This presses “Send \(String(repeating: "x", count: 74))…” in Mail."))
     #expect(judge(.key(["return"]), controls: [control("Delete\u{200B} it\n")])
         == .ask(reason: "Return in Notes can press the “Delete it” button."))
@@ -584,7 +570,7 @@ func anUnknownFocusIsNoReasonToAsk(action: MacAction) {
 }
 
 @Test func reasonsNameTheButtonAndTheApp() {
-    #expect(judge(.press(ref: "1"), in: mail, target: control("Send"))
+    #expect(judge(.click(point), in: mail, target: control("Send"))
         == .ask(reason: "This presses “Send” in Mail."))
     #expect(judge(.key(["cmd", "return"]), in: mail)
         == .ask(reason: "Command-Return in Mail can send or submit something."))

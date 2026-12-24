@@ -1,4 +1,5 @@
 import AppKit
+import TeccCore
 
 /// The menus whose shortcuts have to work: quitting, and pasting the key.
 @MainActor
@@ -17,6 +18,12 @@ func makeMainMenu() -> NSMenu {
         menu.addItem(item)
     }
     return menu
+}
+
+if let name = ComputerModelChoice.named(in: CommandLine.arguments), ComputerModelChoice(rawValue: name) == nil {
+    let names = ComputerModelChoice.allCases.map(\.rawValue).joined(separator: ", ")
+    FileHandle.standardError.write(Data("Tecc knows these models: \(names)\n".utf8))
+    exit(2)
 }
 
 let app = NSApplication.shared

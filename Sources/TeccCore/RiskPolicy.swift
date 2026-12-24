@@ -24,10 +24,7 @@ public struct RiskPolicy: Sendable {
         let focused = state.controls.filter(\.focused)
         let reason: String?
         switch action {
-        case .press(let ref):
-            touched += state.controls.filter { $0.ref == ref }
-            reason = Self.pointerReason(touched, in: state)
-        case .click(let given):
+        case .click(let given, _):
             guard let point = Self.landingPoint(given) else {
                 return .refuse(reason: "That point is not on any display.")
             }
@@ -35,12 +32,6 @@ public struct RiskPolicy: Sendable {
             // the button around it, so all of them count.
             touched += state.controls.filter { $0.enabled && Self.isHit($0, at: point) }
             reason = Self.pointerReason(touched, in: state)
-        case .setText(let ref, let text):
-            touched += state.controls.filter { $0.ref == ref }
-            reason = Self.keyboardReason(
-                keys: [], names: [], presses: Self.presses(text).intersection(["return"]), focused: touched, in: state
-            )
-            touched += focused
         case .type(let text):
             touched += focused
             reason = Self.keyboardReason(keys: [], names: [], presses: Self.presses(text), focused: touched, in: state)
@@ -48,7 +39,8 @@ public struct RiskPolicy: Sendable {
             touched += focused
             let keys = Set(Self.normalise(names))
             reason = Self.keyboardReason(keys: keys, names: names, presses: Self.presses(keys), focused: touched, in: state)
-        case .scroll:
+        // What a drag does shows where it ends, see `judgeDrop`.
+        case .scroll, .move, .drag:
             reason = nil
         }
 
@@ -616,12 +608,12 @@ public struct RiskPolicy: Sendable {
     /// Whether the action would put text into a field.
     static func entersText(_ action: MacAction) -> Bool {
         switch action {
-        case .type, .setText: return true
+        case .type: return true
         case .key(let names):
             let keys = Set(normalise(names))
             // With Command or Control, only pasting does.
             return keys.isDisjoint(with: ["cmd", "ctrl"]) ? !keys.isSubset(of: textlessKeys) : keys.contains("v")
-        case .press, .click, .scroll: return false
+        case .click, .drag, .move, .scroll: return false
         }
     }
 }

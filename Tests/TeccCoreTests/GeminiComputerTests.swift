@@ -134,6 +134,17 @@ struct GeminiComputerTests {
                     "properties": {"name": {"type": "string", "description": "The app's name."}},
                     "required": ["name"]
                   }
+                },
+                {
+                  "type": "function",
+                  "name": "answer",
+                  "description": "Answer a question the user asked. One to three short sentences, as one would say them. \
+            Only when the user asked a question; do what else they asked for first.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {"text": {"type": "string", "description": "The answer."}},
+                    "required": ["text"]
+                  }
                 }
               ]
             }
