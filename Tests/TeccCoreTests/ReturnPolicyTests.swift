@@ -24,7 +24,7 @@ private let others = [
     Place(bundleID: "com.apple.Notes.helper", app: "Notes"), Place(bundleID: "", app: ""),
 ]
 private let newTerminals = [
-    "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",
+    "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.vscodium", "com.exafunction.windsurf", "com.todesktop.230313mzl4w4u92",
     "dev.zed.Zed", "dev.zed.Zed-Preview", "dev.zed.Zed-Nightly",
     "com.jetbrains.pycharm", "com.jetbrains.pycharm.ce", "com.jetbrains.intellij", "com.jetbrains.WebStorm",
     "com.google.android.studio", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview", "net.kovidgoyal.kitty",
@@ -150,6 +150,7 @@ struct ReturnPolicyTests {
     private static let searches = [
         "Search", "search", "Search…", "Smart Search Field", "smart search field", "Address and search bar",
         "Search with Google or enter address", "Search or enter address", "Search Wikipedia", "Google Search", "Search the web",
+        "Search this site", "Web search", "Search Bing", "Search for", "Search box", "Search field",
     ]
 
     @Test(arguments: searches, ["textbox", "combobox"])
@@ -164,6 +165,9 @@ struct ReturnPolicyTests {
         "", "Message", "Address", "Email address", "Shipping address", "Search or send a message", "Search or ask anything",
         "Search and reply", "Research notes", "Search, then post", "Ask or search", "Write to search team members about it",
         "Search\u{200B}", "Name", "Search to buy", "Search query to delete", "Address and search bar for messages", "To",
+        // Boxes that run or send what is typed.
+        "Search commands", "Search actions", "Command search", "Search run", "Search message", "Reply search", "Search chat",
+        "Search with AI", "Search people", "Search menus", "Search Slack", "Search assistant", "Search the assistant",
     ])
     func whatIsNotClearlyASearchFieldAsks(name: String) {
         #expect(isAsk(judge(.key(["return"]), in: safari, [field(name)])))

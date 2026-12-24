@@ -273,6 +273,7 @@ public struct RiskPolicy: Sendable {
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
         "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "net.kovidgoyal.kitty",
         "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.visualstudio.code.oss",
+        "com.vscodium", "com.exafunction.windsurf",
         "com.todesktop.230313mzl4w4u92",  // Cursor
         "com.google.android.studio",
     ]
@@ -347,8 +348,12 @@ public struct RiskPolicy: Sendable {
         "smart search field", "address and search bar", "search with google or enter address", "search or enter address",
         "search or enter website name", "search google or type a url",
     ]
-    /// Words of fields that do more than search.
-    private static let notOnlySearch: Set<Substring> = ["or", "and", "to", "then", "ask"]
+    /// The only words that may stand beside "search". With any other, such as
+    /// "commands" or "chat", the field may run or send what is typed.
+    private static let searchWords: Set<Substring> = [
+        "search", "the", "this", "for", "in", "on", "web", "internet", "site", "website", "page",
+        "box", "bar", "field", "google", "bing", "duckduckgo", "wikipedia",
+    ]
 
     /// Whether this is clearly the name of a search or address field.
     private static func isSearch(_ name: String) -> Bool {
@@ -357,7 +362,7 @@ public struct RiskPolicy: Sendable {
         guard name.unicodeScalars.allSatisfy({ $0 == " " || $0.properties.isAlphabetic || $0.properties.numericType != nil }),
               matches(in: name, of: riskyNames).isEmpty else { return false }
         let words = words(name)
-        return words.count <= 4 && (words.first == "search" || words.last == "search") && notOnlySearch.isDisjoint(with: words)
+        return words.contains("search") && searchWords.isSuperset(of: words)
     }
 
     private static func isPaste(_ control: Control) -> Bool { words(visible(control.name)).contains("paste") }
