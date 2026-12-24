@@ -151,6 +151,9 @@ public actor GeminiLive: LiveModel, CustomReflectable {
         var openCalls: Set<String> = []
     }
 
+    /// Also part of the name of the measurement's results.
+    public static let modelID = "gemini-live-1"
+
     private static let url = URL(string: "wss://generativelanguage.googleapis.com/v1beta/interactions/live")!
     private static let frameInterval = Duration.seconds(1)
     private static let cancelTimeout = Duration.seconds(1)
@@ -208,7 +211,7 @@ public actor GeminiLive: LiveModel, CustomReflectable {
         speakers = [:]
         try await open(with: [
             "event_type": "interaction.create",
-            "model": "gemini-live-1",
+            "model": Self.modelID,
             "store": false,
             "system_instruction": Self.systemInstruction,
             "generation_config": ["thinking_level": "low"],

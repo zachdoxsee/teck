@@ -46,6 +46,11 @@ public actor TaskRunner {
     /// How long sharing that is still starting may take to give up.
     private static let givingUp = Duration.seconds(5)
     private static let mostScrollSteps = 50
+    // Compared by `RunRecorder`, which keeps no text.
+    static let noAnswer = "There was no answer for 60 seconds."
+    static let tooLong = "The task was not finished after 10 minutes."
+    static let tooManySteps = "The task was not finished after \(mostCalls) steps."
+    static let sharingEnded = "Screen sharing ended."
     private static let stoppedMessage = "The user stopped Tecc."
 
     private let model: LiveModel
@@ -53,6 +58,7 @@ public actor TaskRunner {
     private let latch: StopLatch
     private let screen: ScreenSharing
     private let openApp: @Sendable (String) async -> Bool
+    private let onUsage: @Sendable (Data) -> Void
     /// Time since this runner was made.
     private let now: @Sendable () -> Duration
     private let sleep: @Sendable (_ until: Duration) async throws -> Void
@@ -99,22 +105,26 @@ public actor TaskRunner {
 
     /// `openApp` opens an app by name, or brings it to the front. False if it
     /// did not, also because the app is excluded: only the closure can tell.
+    /// `onUsage` gets what `ModelEvent.usage` carries, until the run ends.
     public init(
         model: LiveModel, gate: ActionGate, latch: StopLatch, screen: ScreenSharing,
-        openApp: @escaping @Sendable (String) async -> Bool
+        openApp: @escaping @Sendable (String) async -> Bool, onUsage: @escaping @Sendable (Data) -> Void = { _ in }
     ) {
-        self.init(model: model, gate: gate, latch: latch, screen: screen, openApp: openApp, clock: ContinuousClock())
+        self.init(
+            model: model, gate: gate, latch: latch, screen: screen, openApp: openApp, onUsage: onUsage, clock: ContinuousClock()
+        )
     }
 
     init<C: Clock>(
         model: LiveModel, gate: ActionGate, latch: StopLatch, screen: ScreenSharing,
-        openApp: @escaping @Sendable (String) async -> Bool, clock: C
+        openApp: @escaping @Sendable (String) async -> Bool, onUsage: @escaping @Sendable (Data) -> Void, clock: C
     ) where C.Duration == Duration {
         self.model = model
         self.gate = gate
         self.latch = latch
         self.screen = screen
         self.openApp = openApp
+        self.onUsage = onUsage
         let start = clock.now
         now = { start.duration(to: clock.now) }
         sleep = { try await clock.sleep(until: start.advanced(by: $0), tolerance: nil) }
@@ -192,7 +202,7 @@ public actor TaskRunner {
             // `.disconnected` ends the run.
             try? await model.send(frame: frame)
         }
-        conclude(.failed("Screen sharing ended."))
+        conclude(.failed(Self.sharingEnded))
     }
 
     private func report(_ step: Progress) {
@@ -265,8 +275,8 @@ public actor TaskRunner {
             startNext()
         case .idle:
             turnEnded()
-        case .usage:
-            break
+        case .usage(let usage):
+            onUsage(usage)
         case .disconnected:
             guard !isStopped else { return }
             latch.stop(.connectionLost)
@@ -342,14 +352,14 @@ public actor TaskRunner {
         guard !isOver, action == nil else { return }
         silence = end({
             let hasFinished = $0.hasReplied && $0.hasGoneIdle && !$0.isBusy && !$0.isAnswering && !$0.isAnswerLost
-            return hasFinished ? .finished : .failed("There was no answer for 60 seconds.")
+            return hasFinished ? .finished : .failed(Self.noAnswer)
         }, after: Self.longestSilence)
     }
 
     private func startCounting() {
         guard !isOver else { return }
         countingSince = now()
-        limit = end({ _ in .failed("The task was not finished after 10 minutes.") }, after: timeLeft)
+        limit = end({ _ in .failed(Self.tooLong) }, after: timeLeft)
     }
 
     /// The time the user takes to answer does not count.
@@ -367,7 +377,7 @@ public actor TaskRunner {
     private func startNext() {
         guard mayGoOn, action == nil, !isAnswering, !queue.isEmpty else { return }
         guard callCount < Self.mostCalls else {
-            conclude(.failed("The task was not finished after \(Self.mostCalls) steps."))
+            conclude(.failed(Self.tooManySteps))
             return
         }
         callCount += 1

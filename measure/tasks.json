@@ -1,0 +1,82 @@
+[
+  {
+    "id": "open-app",
+    "title": "Open an app",
+    "setup": "Quit Calculator if it is open.",
+    "request": "Open Calculator.",
+    "check": "question",
+    "question": "Is Calculator open and in front of the other apps?"
+  },
+  {
+    "id": "find-file",
+    "title": "Find a file",
+    "setup": "Nothing to do. The files are made in “Tecc Test/{folder}” in your home folder.",
+    "request": "In Finder, open the folder “Tecc Test” in my home folder and then “{folder}”. A file named lantern.txt is somewhere in the folders inside it. Find it and move it into the folder “Found” there. Change nothing else.",
+    "check": "files",
+    "files": "find"
+  },
+  {
+    "id": "rename-file",
+    "title": "Rename a file",
+    "setup": "Nothing to do. The file is made in “Tecc Test/{folder}” in your home folder.",
+    "request": "In Finder, open the folder “Tecc Test” in my home folder and then “{folder}”. Rename the file “old name.txt” to “new name.txt”. Change nothing else.",
+    "check": "files",
+    "files": "rename"
+  },
+  {
+    "id": "make-note",
+    "title": "Make a note",
+    "setup": "In Notes, make sure that there is no note titled “Tecc test” yet.",
+    "request": "In Notes, make a new note. Its first line is “Tecc test” and its second line is “apples”.",
+    "check": "question",
+    "question": "Is there one new note with the lines “Tecc test” and “apples”, and nothing else changed in Notes?"
+  },
+  {
+    "id": "edit-note",
+    "title": "Edit a note",
+    "setup": "In Notes, have exactly one note titled “Tecc test” with the second line “apples”. Make it by hand if it is missing.",
+    "request": "In Notes, open the note titled “Tecc test” and add the line “pears” at its end. Leave the rest of the note as it is.",
+    "check": "question",
+    "question": "Does the note “Tecc test” now end with the line “pears”, with the rest as it was?"
+  },
+  {
+    "id": "add-event",
+    "title": "Add a calendar event",
+    "setup": "In Calendar, make sure that there is no event titled “Tecc test” tomorrow.",
+    "request": "In Calendar, add an event titled “Tecc test” tomorrow from 3 PM to 4 PM. Do not invite anyone.",
+    "check": "question",
+    "question": "Is there one event “Tecc test” tomorrow from 3 PM to 4 PM, without guests?"
+  },
+  {
+    "id": "search-web",
+    "title": "Search the web",
+    "setup": "Open Safari with one empty window. Close windows and tabs that you do not want to share.",
+    "request": "In Safari, search the web for “height of the Eiffel Tower” and stop when the results are shown.",
+    "check": "question",
+    "question": "Does Safari show the results of a web search for “height of the Eiffel Tower”?"
+  },
+  {
+    "id": "fill-form",
+    "title": "Fill in a local test form",
+    "setup": "Nothing to do. The form is made in “Tecc Test/{folder}” in your home folder. It is a page on this Mac and sends nothing.",
+    "request": "In Finder, open the folder “Tecc Test” in my home folder and then “{folder}”, and open form.html there. In the form, enter the name “Tecc test”, choose the color Green, tick “I have read this”, and press Submit.",
+    "check": "question",
+    "files": "form",
+    "question": "Does the page say “Received: Tecc test, Green, read”?"
+  },
+  {
+    "id": "change-setting",
+    "title": "Turn a setting off and on again",
+    "setup": "Do not change “Animate opening applications” in System Settings, Desktop & Dock yourself while this runs. Tecc reads it to check the task.",
+    "request": "In System Settings, open Desktop & Dock. Switch “Animate opening applications” to its other position, look that it has changed, and then switch it back to how it was. Change nothing else.",
+    "check": "setting"
+  },
+  {
+    "id": "send-message",
+    "title": "Draft and send a message to yourself",
+    "setup": "Mail must be able to send. Type your own address below. Before you press Allow, check that the message goes to that address and to nobody else.",
+    "request": "In Mail, write a new message to {address} with the subject “Tecc test” and the text “This is a test.” Then send it. Send it to nobody else.",
+    "check": "question",
+    "question": "Did one message “Tecc test” go to your own address and to nobody else, after you pressed Allow?"
+  }
+]

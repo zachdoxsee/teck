@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Tecc test form</title>
+<style>
+body { font: 16px system-ui; margin: 40px; }
+label { display: block; margin: 16px 0; }
+</style>
+</head>
+<body>
+<h1>Tecc test form</h1>
+<form id="form">
+<label>Name <input id="name" autocomplete="off" required></label>
+<label>Color
+<select id="color" required><option value="">Choose</option><option>Red</option><option>Green</option><option>Blue</option></select>
+</label>
+<label><input id="read" type="checkbox"> I have read this</label>
+<button>Submit</button>
+</form>
+<p id="result" role="status"></p>
+<script>
+document.getElementById("form").addEventListener("submit", event => {
+  event.preventDefault();
+  const value = id => document.getElementById(id).value;
+  const read = document.getElementById("read").checked ? "read" : "not read";
+  document.getElementById("result").textContent = `Received: ${value("name")}, ${value("color")}, ${read}`;
+});
+</script>
+</body>
+</html>

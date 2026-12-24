@@ -88,6 +88,7 @@ private final class Rig: MacControl, UserPrompts, ScreenSharing {
         var requests: [String] = []
         var replies: [Reply] = []
         var frames: [Data] = []
+        var usage: [Data] = []
         var points: [[Int]] = []
         var point: CGPoint? = CGPoint(x: 15, y: 15)
         var opened: [String] = []
@@ -131,6 +132,7 @@ private final class Rig: MacControl, UserPrompts, ScreenSharing {
     var performedIn: [String] { state.withLock { $0.performedIn } }
     var requests: [String] { state.withLock { $0.requests } }
     var replies: [Reply] { state.withLock { $0.replies } }
+    var usage: [Data] { state.withLock { $0.usage } }
     var frames: [Data] { state.withLock { $0.frames } }
     var points: [[Int]] { state.withLock { $0.points } }
     var opened: [String] { state.withLock { $0.opened } }
@@ -228,7 +230,7 @@ private final class Rig: MacControl, UserPrompts, ScreenSharing {
             self.state.withLock { $0.opened.append(name) }
             await self.enter(.openApp)
             return self.state.withLock { $0.canOpen }
-        }, clock: clock)
+        }, onUsage: { data in self.state.withLock { $0.usage.append(data) } }, clock: clock)
     }
 
     @discardableResult
@@ -328,6 +330,14 @@ private let done = "Done. Look again to see what changed."
     }
 
     // MARK: - A whole run
+
+    @Test func tokenUseIsPassedOn() async {
+        await rig.begin()
+        rig.send(.usage(Data("one".utf8)), .usage(Data("two".utf8)))
+        await rig.settle()
+        #expect(rig.usage == [Data("one".utf8), Data("two".utf8)])
+        #expect(rig.progress == [.started, .says("marker")])
+    }
 
     @Test func aRequestIsCarriedOut() async {
         await rig.run("Make it bold")

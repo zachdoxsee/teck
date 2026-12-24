@@ -7,6 +7,7 @@ struct AppControl: Sendable {
 
     let excluded: ExcludedApps
     let latch: StopLatch
+    let recorder: RunRecorder?
     /// Whether anything may be done now.
     let mayAct: @Sendable () async -> Bool
 
@@ -16,9 +17,13 @@ struct AppControl: Sendable {
               await mayAct(), !latch.isStopped, !Task.isCancelled else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.promptsUserIfNeeded = false
+        let mark = recorder?.actionBegins()
+        var isOpened = false
+        defer { if let mark { recorder?.actionEnded(mark, wasSent: isOpened) } }
         guard let running = try? await NSWorkspace.shared.openApplication(
             at: URL(filePath: app.path), configuration: configuration
         ) else { return false }
+        isOpened = true
 
         let clock = ContinuousClock()
         let end = clock.now + Self.longestWait

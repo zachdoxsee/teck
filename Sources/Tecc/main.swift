@@ -20,7 +20,13 @@ func makeMainMenu() -> NSMenu {
 }
 
 let app = NSApplication.shared
-let delegate: any NSApplicationDelegate = CommandLine.arguments.contains("--self-test") ? SelfTest() : AppDelegate()
+let delegate: any NSApplicationDelegate = if CommandLine.arguments.contains("--self-test") {
+    SelfTest()
+} else if CommandLine.arguments.contains("--measure") {
+    Measure()
+} else {
+    AppDelegate()
+}
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.mainMenu = makeMainMenu()

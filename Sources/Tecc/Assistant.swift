@@ -10,6 +10,8 @@ final class Assistant {
         var makeModel: @Sendable (_ key: String) -> any LiveModel = { GeminiLive(apiKey: $0) }
         /// Only for the self-test, whose targets are Tecc's own windows.
         var worksOnTecc = false
+        /// Only for the measurement. It watches and changes nothing.
+        var recorder: RunRecorder?
     }
 
     let bar = Bar()
@@ -43,15 +45,21 @@ final class Assistant {
         let client = Shared<NOCAClient?>(nil)
         // This can run on the event tap's thread, which must never wait for the
         // main one. The card and the outline listen to the latch themselves.
-        latch = StopLatch { _ in
+        let recorder = setup.recorder
+        latch = StopLatch { reason in
+            let mark = recorder?.stopped(reason)
             let client = client.value.withLock { $0 }
-            Task { await client?.cancelAll() }
+            Task {
+                await client?.cancelAll()
+                if let mark { recorder?.cancelled(mark) }
+            }
         }
         self.client = client
         let mouse = MousePause()
         monitor = HumanInputMonitor(latch: latch, mouse: mouse)
         card = Card(nextTo: bar)
-        approval = ApprovalFlow(card: card, latch: latch, mouse: mouse)
+        let shown: any ApprovalCard = if let recorder { ObservedCard(card, recorder: recorder) } else { card }
+        approval = ApprovalFlow(card: shown, latch: latch, mouse: mouse)
 
         desk = RequestDesk(latch: latch, parts: .init(
             // Not on the main thread, because macOS can ask the user first.
@@ -71,6 +79,7 @@ final class Assistant {
         desk.onPhase = { [unowned self] in changed(to: $0) }
         desk.onProgress = { [unowned self] progress in
             latest = progress
+            setup.recorder?.apply(progress)
             bar.update { $0.apply(progress) }
         }
         controller.onUnexpectedEnd = { [latch] in latch.stop(.connectionLost) }
@@ -139,16 +148,22 @@ final class Assistant {
     }
 
     private func run(_ request: String, key: String, control: any MacControl) async -> AsyncStream<TeccCore.Progress> {
-        let guarded = GuardedControl(control, latch: latch, obstacle: { [weak self] in
+        let recorder = setup.recorder
+        // Behind every check, so that it counts what really goes out.
+        let observed: any MacControl = if let recorder { ObservedControl(control, recorder: recorder) } else { control }
+        let guarded = GuardedControl(observed, latch: latch, obstacle: { [weak self] in
             await self?.obstacle() ?? nil
         }, makeWay: { [bar] point in
             await bar.makeWay(for: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
         })
         let gate = ActionGate(control: guarded, policy: RiskPolicy(), latch: latch, prompts: self, excluded: excluded)
         let feed = ScreenCapture(excluded: ExcludedApps(excluded)).makeFeed { [weak self] in await self?.beginsToShare() }
-        let apps = AppControl(excluded: ExcludedApps(excluded), latch: latch) { [weak self] in await self?.mayAct() == true }
+        let apps = AppControl(excluded: ExcludedApps(excluded), latch: latch, recorder: recorder) { [weak self] in
+            await self?.mayAct() == true
+        }
         let runner = TaskRunner(
-            model: setup.makeModel(key), gate: gate, latch: latch, screen: feed, openApp: { await apps.open($0) }
+            model: setup.makeModel(key), gate: gate, latch: latch, screen: feed, openApp: { await apps.open($0) },
+            onUsage: { recorder?.used($0) }
         )
         self.runner = runner
         return await runner.run(request)
