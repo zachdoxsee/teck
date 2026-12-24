@@ -86,6 +86,16 @@ Neither maker publishes how accurately these models operate a Mac, so the first 
 - Not yet tested here: clicking and typing in other apps, and a real NOCA screenshot.
 - Known macOS bugs reported on NOCA's tracker: macOS 27 will not accept the bare controller under Accessibility (#83), screenshots fail when one app hangs (#71), and some windows get confused with each other (#159). One user reports that packaging it as a proper app fixed the first for reading controls, but not for mouse and keyboard, so that is what the test must settle. We patch the other two. The Mac app captures the images sent to the model, but NOCA still needs its own screenshots to click by coordinates, so the #71 patch is required.
 
+## Rebuild after the first try (approved by Zach on 2026-12-23)
+
+Zach tried the first build: "this sucks rn. the ai is dumb, it asks dumb questions, the cursor looks bad, and its nowhere near skydive". Gemini Live saw one image a second, had to ask for a list of controls between steps, and was the weaker kind of model. Where this section differs from the rest of this document, this section counts.
+
+- **Model.** A Google computer-use model does the work through the Interactions API: `gemini-4-carbon`, compared on this Mac with `gemini-helium`; the better one stays. Gemini Live is only for talking, once voice is added. Requests use `store: false` and carry the whole task each time, so Google does not keep the conversation for later requests.
+- **One loop.** Request and picture go out; steps come back; Tecc does them; a fresh picture goes back. No steps means finished. Several steps can come at once and are done in a row, until one fails or another app comes to the front.
+- **Input.** Tecc sends mouse and keyboard events itself, because the NOCA controller takes a full screenshot before every click and every 40 typed characters. NOCA still reads the front window's controls. macOS itself is asked what is under a point before a click.
+- **Questions.** Only before sending, posting, buying, deleting, overwriting, running a command, or changing security or privacy settings, and when Google's own safety check asks for it, which its terms require. It never types into password fields.
+- **Pointer.** One small arrow with a soft glow. The real pointer goes along with it, hidden where macOS allows that. No outline and no waiting for one: the arrow's movement shows where the next click lands.
+
 ## Approaches considered
 
 | Approach | Good | Bad |
