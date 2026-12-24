@@ -246,7 +246,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         guard try await wait(for: { self.isInFront }), window?.makeFirstResponder(field) == true else {
             throw Problem("the field did not take the keyboard")
         }
-        let state = try await client.look()
+        let state = try await lookWhenReady(client)
         try checkInFront()
         let text = String(repeating: "stop test ", count: 500)
         changes = []
@@ -255,7 +255,11 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let outcome = await client.perform(.type(text), in: state)
             return (outcome, ProcessInfo.processInfo.systemUptime)
         }
-        guard try await wait(for: { !self.changes.isEmpty }) else { throw Problem("nothing was typed") }
+        guard try await wait(for: { !self.changes.isEmpty }) else {
+            // Its answer says why. Stopped first, in case it is still going on.
+            assistant.latch.stop(.button)
+            throw Problem("nothing was typed: \(await typing.value.0)")
+        }
 
         let stopped = ProcessInfo.processInfo.systemUptime
         assistant.latch.stop(.button)
@@ -267,6 +271,30 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         case .took(let milliseconds):
             Self.report("stop took \(Int(milliseconds.rounded())) ms")
             guard milliseconds <= Self.longestStop else { throw Problem("it took longer than \(Int(Self.longestStop)) ms") }
+        }
+    }
+
+    /// A window that has just come back cannot be used at once. Types a word
+    /// until it is not refused, and reports how long that took.
+    private func lookWhenReady(_ client: any MacControl) async throws -> ScreenState {
+        let start = ProcessInfo.processInfo.systemUptime
+        var refusals = 0
+        while true {
+            try checkInFront()
+            let state = try await client.look()
+            try checkInFront()
+            let outcome = await client.perform(.type("ready"), in: state)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if outcome == .done {
+                guard try await wait(for: { self.field.currentEditor()?.string.hasSuffix("ready") == true }) else {
+                    throw Problem("the first word did not arrive")
+                }
+                Self.report("typing worked after \(Int((elapsed * 1000).rounded())) ms and \(refusals) refusals")
+                return state
+            }
+            guard case .refused = outcome, elapsed < 3 else { throw Problem("nothing was typed: \(outcome)") }
+            refusals += 1
+            try await Task.sleep(for: .milliseconds(100))
         }
     }
 
