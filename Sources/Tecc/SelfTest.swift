@@ -111,7 +111,8 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         // Also shows that Tecc reads the right names off the screen.
         let state = try await control.look(for: .click(point))
         guard let button = state.controls.last(where: { $0.actions.contains("press") }), button.name == Self.pressName else {
-            throw Problem("the button was not found in the window")
+            let seen = state.controls.map { "\($0.role) “\($0.name)” \($0.actions.joined(separator: "/"))" }
+            throw Problem("the button was not found in the window. Seen in “\(state.windowTitle)”: \(seen.joined(separator: ", "))")
         }
         try await act(control, .click(point)) { self.presses == 1 }
     }
@@ -353,6 +354,19 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         NSApp.activate()
         _ = try await wait(for: { self.isInFront })
         try checkInFront()
+        // The list of windows, which Tecc's looks go by, follows a little later.
+        let place = try center(of: pressButton)
+        guard try await wait(for: { Self.frontWindow(at: place) == window.windowNumber }) else {
+            throw Problem("another window stays in front of Tecc's: \(Self.frontWindow(at: place).map(String.init) ?? "none")")
+        }
+    }
+
+    private static func frontWindow(at place: CGPoint) -> Int? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        return list.first { info in
+            guard info[kCGWindowLayer] as? Int == 0, let bounds = info[kCGWindowBounds] as? NSDictionary else { return false }
+            return CGRect(dictionaryRepresentation: bounds)?.contains(place) == true
+        }?[kCGWindowNumber] as? Int
     }
 
     @objc private func countPress() { presses += 1 }
