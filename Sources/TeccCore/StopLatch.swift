@@ -1,7 +1,11 @@
 import Foundation
 import Synchronization
 
-public enum StopReason: Sendable, Equatable { case mouseMoved, doubleEscape, button, connectionLost, controllerEnded }
+public enum StopReason: Sendable, Equatable {
+    case mouseMoved, escape, button, connectionLost, controllerEnded
+    /// The user took over and never said that Tecc may go on.
+    case pausedTooLong
+}
 
 /// The single stopped/running state. Safe to use from any thread.
 public final class StopLatch: Sendable {
@@ -120,7 +124,7 @@ public struct HumanInputDetector {
         guard !isFromController else { return nil }
         if let last = lastEscape, abs(time - last) <= Self.escapeGap {
             lastEscape = nil
-            return .doubleEscape
+            return .escape
         }
         lastEscape = time
         return nil

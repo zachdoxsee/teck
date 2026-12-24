@@ -337,7 +337,7 @@ struct RunRecorderTests {
     }
 
     @Test func onlyMovingTheMouseCanBePlanned() {
-        for (reason, isPlanned) in [(StopReason.mouseMoved, true), (.button, false), (.doubleEscape, false), (.connectionLost, false), (.controllerEnded, false)] {
+        for (reason, isPlanned) in [(StopReason.mouseMoved, true), (.button, false), (.escape, false), (.connectionLost, false), (.controllerEnded, false)] {
             recorder.begin()
             recorder.cancelled(recorder.stopped(reason))
             #expect(finish(planned: true).stop?.wasPlanned == isPlanned)
@@ -360,7 +360,7 @@ struct RunRecorderTests {
 
     @Test func theEndIsOneOfAFixedList() {
         let ends: [(Progress, RunEnd)] = [
-            (.finished, .finished), (.stopped(.mouseMoved), .mouseMoved), (.stopped(.doubleEscape), .doubleEscape),
+            (.finished, .finished), (.stopped(.mouseMoved), .mouseMoved), (.stopped(.escape), .escape),
             (.stopped(.button), .stopButton), (.stopped(.connectionLost), .connectionLost),
             (.stopped(.controllerEnded), .controllerEnded), (.failed(TaskRunner.screenNotCaptured), .screenNotCaptured),
             (.failed(TaskRunner.noAnswer), .noAnswer), (.failed(TaskRunner.tooLong), .tooLong),

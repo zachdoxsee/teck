@@ -80,7 +80,7 @@ public struct BarText: Sendable, Equatable {
     /// Nil when the user stopped it: they know that already.
     private static func words(for reason: StopReason) -> String? {
         switch reason {
-        case .mouseMoved, .doubleEscape, .button: nil
+        case .mouseMoved, .escape, .button, .pausedTooLong: nil
         case .connectionLost: "The connection was lost."
         case .controllerEnded: "The part of Tecc that works the Mac ended unexpectedly."
         }

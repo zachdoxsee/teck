@@ -242,7 +242,7 @@ struct RequestDeskTests {
         desk.send("x")
         await until { world.steps.contains("key") }
         desk.stop(.button)
-        desk.stop(.doubleEscape)
+        desk.stop(.escape)
         #expect(desk.phase == .ending)
         #expect(world.progress.isEmpty)
         #expect(!desk.send("y"))

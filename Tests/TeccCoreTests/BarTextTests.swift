@@ -57,7 +57,7 @@ struct BarTextTests {
     }
 
     /// The user knows why, and a message about it only gets in the way.
-    @Test(arguments: [StopReason.mouseMoved, .doubleEscape, .button])
+    @Test(arguments: [StopReason.mouseMoved, .escape, .button])
     func whatTheUserStoppedNeedsNoWords(_ reason: StopReason) {
         var text = BarText()
         text.willAct("Something")

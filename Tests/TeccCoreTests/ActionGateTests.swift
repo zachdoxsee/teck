@@ -196,7 +196,7 @@ private let every: [MacAction] = [
         let rig = Rig(state)
         rig.during { _, _ in
             guard rig.events == steps else { return }
-            rig.latch.stop(.doubleEscape)
+            rig.latch.stop(.escape)
             if resumes { rig.latch.resumeByUser() }
         }
         #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)

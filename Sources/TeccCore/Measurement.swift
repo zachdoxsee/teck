@@ -10,7 +10,7 @@ public struct MeasureProblem: LocalizedError {
 /// something from the screen or the service.
 public enum RunEnd: String, Codable, Sendable {
     case finished
-    case mouseMoved, doubleEscape, stopButton, connectionLost, controllerEnded
+    case mouseMoved, escape, pausedTooLong, stopButton, connectionLost, controllerEnded
     case noAnswer, tooLong, tooManySteps, sharingEnded, screenNotCaptured, modelFailed, couldNotStart, unknown
     /// Written before the run begins, and replaced when it ends. It stays if
     /// Tecc was gone before that.
@@ -19,14 +19,15 @@ public enum RunEnd: String, Codable, Sendable {
     init(_ reason: StopReason) {
         self = switch reason {
         case .mouseMoved: .mouseMoved
-        case .doubleEscape: .doubleEscape
+        case .escape: .escape
+        case .pausedTooLong: .pausedTooLong
         case .button: .stopButton
         case .connectionLost: .connectionLost
         case .controllerEnded: .controllerEnded
         }
     }
 
-    var isStop: Bool { [.mouseMoved, .doubleEscape, .stopButton, .connectionLost, .controllerEnded].contains(self) }
+    var isStop: Bool { [.mouseMoved, .escape, .pausedTooLong, .stopButton, .connectionLost, .controllerEnded].contains(self) }
 }
 
 /// What is kept of one run. It has no place for text from the screen, the

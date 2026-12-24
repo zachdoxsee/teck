@@ -409,9 +409,9 @@ private let done = "Done. Look again to see what changed."
     }
 
     @Test func nothingBeginsWhileStopped() async {
-        rig.latch.stop(.doubleEscape)
+        rig.latch.stop(.escape)
         await rig.run()
-        await expectCleanEnd(.stopped(.doubleEscape))
+        await expectCleanEnd(.stopped(.escape))
         #expect(Set(rig.steps) == [.close, .stopSharing])
         #expect(rig.latch.isStopped)
     }

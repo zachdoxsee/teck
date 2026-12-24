@@ -63,14 +63,14 @@ struct StopLatchTests {
     @Test func onlyResumeByUserClearsIt() {
         let recorder = Recorder()
         let latch = recorder.makeLatch()
-        latch.stop(.doubleEscape)
+        latch.stop(.escape)
         latch.stop(.connectionLost)
         #expect(latch.isStopped)
         latch.resumeByUser()
         #expect(!latch.isStopped)
         latch.stop(.button)
         #expect(latch.isStopped)
-        #expect(recorder.seen == [.doubleEscape, .button])
+        #expect(recorder.seen == [.escape, .button])
     }
 
     @Test func countsStopsAlsoAfterResuming() {
@@ -96,9 +96,9 @@ struct StopLatchTests {
 
     @Test func aListenerLearnsAStopThatCameBeforeIt() async {
         let latch = Recorder().makeLatch()
-        latch.stop(.doubleEscape)
+        latch.stop(.escape)
         latch.stop(.button)
-        #expect(await all(latch.nextStop()) == [.doubleEscape])
+        #expect(await all(latch.nextStop()) == [.escape])
         latch.resumeByUser()
         let next = latch.nextStop()
         latch.stop(.button)
@@ -229,7 +229,7 @@ struct StopLatchTests {
     func twoEscapesWithinHalfASecondStop(gap: Double) {
         var detector = HumanInputDetector()
         #expect(detector.escape(isFromController: false, at: 10) == nil)
-        #expect(detector.escape(isFromController: false, at: 10 + gap) == .doubleEscape)
+        #expect(detector.escape(isFromController: false, at: 10 + gap) == .escape)
     }
 
     @Test func escapesNineHundredMillisecondsApartDoNotStop() {
@@ -237,15 +237,15 @@ struct StopLatchTests {
         #expect(detector.escape(isFromController: false, at: 10) == nil)
         #expect(detector.escape(isFromController: false, at: 10.9) == nil)
         // The late press starts a new pair.
-        #expect(detector.escape(isFromController: false, at: 11.1) == .doubleEscape)
+        #expect(detector.escape(isFromController: false, at: 11.1) == .escape)
     }
 
     @Test func thirdEscapeStartsANewPair() {
         var detector = HumanInputDetector()
         #expect(detector.escape(isFromController: false, at: 10) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.1) == .doubleEscape)
+        #expect(detector.escape(isFromController: false, at: 10.1) == .escape)
         #expect(detector.escape(isFromController: false, at: 10.2) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.3) == .doubleEscape)
+        #expect(detector.escape(isFromController: false, at: 10.3) == .escape)
     }
 
     @Test func theControllersEscapeNeitherCountsNorBreaksAPair() {
@@ -254,7 +254,7 @@ struct StopLatchTests {
         #expect(detector.escape(isFromController: true, at: 10.1) == nil)
         #expect(detector.escape(isFromController: false, at: 10.2) == nil)
         #expect(detector.escape(isFromController: true, at: 10.3) == nil)
-        #expect(detector.escape(isFromController: false, at: 10.4) == .doubleEscape)
+        #expect(detector.escape(isFromController: false, at: 10.4) == .escape)
     }
 
     @Test func escapeFarBackInTimeDoesNotPair() {

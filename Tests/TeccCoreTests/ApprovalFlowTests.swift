@@ -165,7 +165,7 @@ struct ApprovalFlowTests {
 
     @Test func aStopIsANo() async {
         let asked = await ask()
-        latch.stop(.doubleEscape)
+        latch.stop(.escape)
         #expect(await asked.value == false)
         #expect(!card.isOpen)
         #expect(mouseCounts)
