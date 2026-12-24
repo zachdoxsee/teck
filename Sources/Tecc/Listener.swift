@@ -47,6 +47,8 @@ final class Listener: Listening {
     ) async throws -> String {
         let (inputs, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
         let reading = Task {
+            // Nobody should talk on while no text comes any more.
+            defer { input.finish() }
             var transcript = Transcript()
             for try await result in ready.transcriber.results {
                 transcript.add(String(result.text.characters), isFinal: result.isFinal)
@@ -62,7 +64,7 @@ final class Listener: Listening {
             let converter = AnalyzerInputConverter(analyzerFormat: ready.format)
             for try await piece in sound {
                 await tell(.loudness(level(of: piece)))
-                for part in try converter.convert(AVAudioPCMBuffer(copying: piece), at: nil) { input.yield(part) }
+                for part in try converter.convert(AVAudioPCMBuffer(copying: piece), at: nil) { if case .terminated = input.yield(part) { return try await reading.value } }
             }
             try Task.checkCancellation()
             for part in try converter.flush() { input.yield(part) }

@@ -36,7 +36,7 @@ struct GeminiVoiceTests {
 
     @Test func asksForStreamedSamplesWithTheKeyOnlyInTheHeader() async throws {
         let asked = Asked()
-        _ = await read(voice([Self.completed], asked: asked), "It is <b>5 < 6</b>.")
+        _ = await read(voice([Self.completed], asked: asked), "It is <b>5 < 6, 7 > 3</b>.")
         let requests = asked.requests.withLock { $0 }
         #expect(requests.count == 1)
         let request = try #require(requests.first)
@@ -46,7 +46,7 @@ struct GeminiVoiceTests {
         #expect(!String(decoding: body, as: UTF8.self).contains(key))
         let expected = """
             {"model": "gemini-3.8-flash-lite-tts", "store": false, "stream": true,
-             "input": [{"type": "user_input", "content": [{"type": "text", "text": "It is b5 < 6/b."}]}],
+             "input": [{"type": "user_input", "content": [{"type": "text", "text": "It is b5 < 6, 7 > 3/b."}]}],
              "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": 24000},
              "generation_config": {"speech_config": [{"voice": "Kore"}]}}
             """

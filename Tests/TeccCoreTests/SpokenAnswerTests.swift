@@ -22,6 +22,7 @@ private final class FakeVoice: StreamedVoice {
 @MainActor
 private final class FakePlayer: SoundPlayer {
     var isBroken = false
+    var isGone = false
     var isOn = false
     var isFinishing = false
     var hasPlayedAll = false
@@ -30,9 +31,11 @@ private final class FakePlayer: SoundPlayer {
         if isBroken { throw Broken() }
         isOn = true
     }
-    func play(_ samples: Data) {
+    func play(_ samples: Data) -> Bool {
         #expect(isOn)
+        if isGone { return false }
         played.append(samples[0])
+        return true
     }
     func finish() async {
         isFinishing = true
@@ -100,7 +103,8 @@ struct SpokenAnswerTests {
         let world = World()
         world.answer.speak("It is five.", with: world.voice)
         await world.until { !world.waits.isEmpty }
-        #expect(world.waits == [.milliseconds(1500)] && world.mac.said.isEmpty)
+        #expect(world.waits.count == 1 && world.waits[0] <= .milliseconds(1500) && world.waits[0] > .seconds(1))
+        #expect(world.mac.said.isEmpty)
         world.isLate = true
         await world.until { world.mac.isOn }
         world.voice.send(1)
@@ -112,6 +116,17 @@ struct SpokenAnswerTests {
         world.mac.isOn = false
         await world.until { !world.answer.isSpeaking }
         #expect(world.changes == [true, false])
+    }
+
+    @Test func theMacSpeaksWhenTheLoudspeakerIsGoneBeforeGoogleBegins() async {
+        let world = World()
+        world.player.isGone = true
+        world.answer.speak("It is five.", with: world.voice)
+        world.voice.send(1)
+        await world.until { world.mac.isOn }
+        world.voice.send(2)
+        await world.settle()
+        #expect(world.mac.said == ["It is five."] && world.player.played.isEmpty)
     }
 
     @Test func theMacSpeaksOnceAfterAnErrorOrNoSound() async {

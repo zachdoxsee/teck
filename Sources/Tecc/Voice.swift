@@ -48,7 +48,10 @@ final class Voice {
     func press(at time: TimeInterval) { talk.press(at: time) }
     func release(at time: TimeInterval) { talk.release(at: time) }
 
-    func say(_ answer: String, with voice: any StreamedVoice) { answers.speak(answer, with: voice) }
+    func say(_ answer: String, with voice: any StreamedVoice) {
+        // Never into the open microphone.
+        if talk.phase == .idle { answers.speak(answer, with: voice) }
+    }
 
     /// The user's words became a request, which has the bar from here on.
     func requestBegan() { isListening = false }
@@ -75,6 +78,8 @@ final class Voice {
             open()
         case .listening:
             isListening = true
+            // The task was still running until now, and may have answered.
+            answers.silence()
             stop()
             bar.listen()
         case .text(let text): bar.update { $0.hears(text) }

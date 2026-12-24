@@ -97,7 +97,7 @@ public struct GeminiVoice: StreamedVoice, CustomReflectable {
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // <sigh> would be acted instead of read.
-        let plain = text.replacing(/<([^<>]*)>/) { $0.output.1 }
+        let plain = text.replacing(/<(\/?[A-Za-z][^<>]*)>/) { $0.output.1 }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "gemini-3.8-flash-lite-tts",
             "store": false,

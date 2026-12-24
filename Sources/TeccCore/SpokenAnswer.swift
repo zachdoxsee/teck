@@ -12,7 +12,8 @@ public protocol StreamedVoice: Sendable {
 public protocol SoundPlayer: AnyObject {
     /// Gets ready, without a sound.
     func start() throws
-    func play(_ samples: Data)
+    /// False if it cannot be heard, for example because the loudspeaker is gone.
+    func play(_ samples: Data) -> Bool
     /// Returns when everything has been heard, or after `stop()`.
     func finish() async
     /// Silent on return. Safe at any time.
@@ -79,9 +80,12 @@ public final class SpokenAnswer {
 
         // Asked first, because getting the loudspeaker ready takes a moment.
         let samples = voice.samples(for: text)
+        let began = ContinuousClock.now
         do { try player.start() } catch { return useMac(text) }
+        // A slow loudspeaker counts as waiting too.
+        let left = max(.zero, Self.patience - (ContinuousClock.now - began))
         deadline = Task { [weak self, sleep] in
-            guard (try? await sleep(Self.patience)) != nil, !Task.isCancelled, let self, self.turn == turn,
+            guard (try? await sleep(left)) != nil, !Task.isCancelled, let self, self.turn == turn,
                   speaking == .waiting else { return }
             useMac(text)
         }
@@ -89,11 +93,11 @@ public final class SpokenAnswer {
             do {
                 for try await piece in samples where !piece.isEmpty {
                     guard let self, self.turn == turn, speaking == .waiting || speaking == .google else { return }
-                    if speaking == .waiting {
-                        speaking = .google
-                        deadline?.cancel()
-                    }
-                    player.play(piece)
+                    let isHeard = player.play(piece)
+                    guard speaking == .waiting else { continue }
+                    guard isHeard else { return useMac(text) }
+                    speaking = .google
+                    deadline?.cancel()
                 }
             } catch {}
             guard let self, self.turn == turn else { return }

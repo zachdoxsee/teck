@@ -29,17 +29,18 @@ final class Speaker: SoundPlayer {
         // The loudspeaker changed, which stops the engine. Going on somewhere
         // else could be loud in the wrong place, and the text is on the screen.
         changes = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.engine?.isRunning == false { self?.stop() } }
+            // Later, because the engine must not go away while it reports this.
+            Task { @MainActor in if let self, self.node === node, self.engine?.isRunning == false { self.stop() } }
         }
     }
 
-    func play(_ samples: Data) {
+    func play(_ samples: Data) -> Bool {
         let count = samples.count / 2
         guard let engine, engine.isRunning, let node, count > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: AVAudioFrameCount(count)),
-              let output = buffer.floatChannelData?[0] else { return }
+              let output = buffer.floatChannelData?[0] else { return false }
         buffer.frameLength = AVAudioFrameCount(count)
         samples.withUnsafeBytes { bytes in
             for index in 0..<count {
@@ -52,6 +53,7 @@ final class Speaker: SoundPlayer {
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
             Task { @MainActor in if let self, self.node === node { self.waiting -= 1 } }
         }
+        return true
     }
 
     func finish() async {
