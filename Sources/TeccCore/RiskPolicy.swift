@@ -49,7 +49,7 @@ public struct RiskPolicy: Sendable {
             }
             // Letting go on the same control is a click. So is an early stop,
             // which lets go where the drag began.
-            reason = Self.pointerReason(touched.filter { Self.isButton($0) || Self.isHit($0, at: end) }, in: state)
+            reason = Self.pointerReason(touched.filter { Self.isLinkOrButton($0) || Self.isHit($0, at: end) }, in: state)
         // What else a drag does shows where it ends, see `judgeDrop`.
         case .scroll, .move:
             reason = nil

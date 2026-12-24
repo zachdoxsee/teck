@@ -478,6 +478,22 @@ private let every: [MacAction] = [
         #expect(await rig.gate().perform(click, warning: nil) == .done)
     }
 
+    /// A label that counts time, say.
+    @Test func aHarmlessNameMayChange() async {
+        let rig = Rig(screen([control("0:01")]))
+        rig.during { event, _ in if event == .makeWay { rig.show(screen([control("0:02")])) } }
+        #expect(await rig.gate().perform(click, warning: nil) == .done)
+    }
+
+    /// Else a click could land on what the scrolling brought there.
+    @Test func aStepAfterScrollingWaits() async {
+        let rig = Rig(screen([control("Bold")])), gate = rig.gate()
+        #expect(await gate.perform(.scroll(at: CGPoint(x: box.midX, y: box.midY), direction: .down, amount: 5), warning: nil) == .done)
+        #expect(!rig.events.contains(.pause))
+        #expect(await gate.perform(click, warning: nil) == .done)
+        #expect(rig.events.contains(.pause))
+    }
+
     @Test(arguments: [false, true])
     func aStopOrATakeoverWhileTheBarMovesCounts(isStop: Bool) async {
         let rig = Rig(screen([control("Bold")]))

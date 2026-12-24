@@ -156,7 +156,7 @@ final class Bar {
         for panel in [glass, island] { panel.letClicksThrough(panel.panel.frame.intersects(target)) }
         catching?.cancel()
         catching = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { self?.acted() }
         }
         switch model.place {
@@ -169,7 +169,7 @@ final class Bar {
             model.isTucked = true
             // The step is long done by then.
             untucking = Task { [model] in
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(6))
                 if !Task.isCancelled { model.isTucked = false }
             }
             if !wasTucked { try? await Task.sleep(for: .milliseconds(300)) }

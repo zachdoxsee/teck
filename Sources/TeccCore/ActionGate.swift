@@ -50,14 +50,14 @@ public actor ActionGate {
         let summary: String, question: String?
 
         /// Whether the user would read the same and it would land on the same.
-        /// Where nobody was asked, a new title or place matters less: pages
-        /// change those while they load.
+        /// Where nobody was asked, a new title, name or place matters less:
+        /// pages change those while they load, and some names count time.
         func isSame(as other: Step, isPointer: Bool) -> Bool {
             let isStrict = question != nil
             return question == other.question && state.bundleID == other.state.bundleID
                 && (!isStrict || state.windowTitle == other.state.windowTitle)
-                && Self.isSame(target, other.target, isPointer: isPointer && isStrict)
-                && Self.isSame(end, other.end, isPointer: isPointer && isStrict)
+                && Self.isSame(target, other.target, isPointer: isPointer, isStrict: isStrict)
+                && Self.isSame(end, other.end, isPointer: isPointer, isStrict: isStrict)
         }
 
         /// Whether keys would do the same in both.
@@ -72,9 +72,11 @@ public actor ActionGate {
                 && parts(self) == parts(other)
         }
 
-        private static func isSame(_ one: Control?, _ other: Control?, isPointer: Bool) -> Bool {
+        private static func isSame(_ one: Control?, _ other: Control?, isPointer: Bool, isStrict: Bool) -> Bool {
             guard let one, let other else { return one == nil && other == nil }
-            guard one.role == other.role, one.name == other.name else { return false }
+            guard one.role == other.role else { return false }
+            guard isStrict else { return true }
+            guard one.name == other.name else { return false }
             // In a list that moved, the next row can have a button of the same
             // name there. A field may move while it has the keyboard.
             guard isPointer, let here = one.bounds, let there = other.bounds else { return true }
@@ -259,11 +261,9 @@ public actor ActionGate {
     private func note(_ action: MacAction, _ outcome: ActionOutcome, in state: ScreenState) {
         if case .refused = outcome { return }
         // Text too: only once an app has it does it turn on the button that
-        // Return presses.
-        switch action {
-        case .click, .drag, .key, .type: isUnsettled = true
-        case .move, .scroll: break
-        }
+        // Return presses. Scrolling moves what a click would hit, and pointing
+        // at something can open a menu.
+        isUnsettled = true
         guard outcome == .done else { return }
         switch action {
         case .click, .drag, .key: typingApp = nil
