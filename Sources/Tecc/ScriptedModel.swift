@@ -3,7 +3,8 @@ import Synchronization
 import TeccCore
 
 /// Stands in for Gemini in the self-test: asks for the given calls, one after
-/// the other. Nothing leaves the Mac.
+/// the other, but for nothing more once a look shows another window than the
+/// target's. Nothing leaves the Mac.
 final class ScriptedModel: LiveModel {
     private struct State {
         var calls: [(name: String, arguments: [String: any Sendable])]
@@ -15,7 +16,11 @@ final class ScriptedModel: LiveModel {
     private let say: AsyncStream<ModelEvent>.Continuation
     private let state: Mutex<State>
 
-    init(_ calls: [(name: String, arguments: [String: any Sendable])]) {
+    private let app, window: String
+
+    /// `app` and `window` are the names that every look has to show.
+    init(_ calls: [(name: String, arguments: [String: any Sendable])], app: String, window: String) {
+        (self.app, self.window) = (app, window)
         (events, say) = AsyncStream.makeStream(of: ModelEvent.self)
         state = Mutex(State(calls: calls))
     }
@@ -35,7 +40,14 @@ final class ScriptedModel: LiveModel {
     }
 
     func send(result: String, isError: Bool, for call: ToolCall) async throws {
-        if isError { state.withLock { $0.problem = $0.problem ?? "\(call.name): \(result)" } }
+        let problem: String? = if isError {
+            "\(call.name): \(result)"
+        } else if call.name == "look", !SelfTestChecks.isLook(result, atWindow: window, of: app) {
+            "the look was not at the self-test's window"
+        } else {
+            nil
+        }
+        if let problem { state.withLock { $0.problem = $0.problem ?? problem } }
         goOn()
     }
 

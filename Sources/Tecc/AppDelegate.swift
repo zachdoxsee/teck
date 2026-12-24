@@ -3,7 +3,7 @@ import TeccCore
 
 /// The app: its window with what Tecc needs, and the way to the bar.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let assistant = Assistant()
     private lazy var hotKey = HotKey { [unowned self] in assistant.open() }
     private let setupView = SetupView(store: LoginKeychain())
@@ -23,10 +23,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Tecc"
         window.isReleasedWhenClosed = false
         window.contentView = setupView
+        window.delegate = self
         window.center()
         self.window = window
         showWindow()
     }
+
+    func windowWillClose(_ notification: Notification) { setupView.clearKey() }
 
     // Access is usually granted in System Settings, so re-check on return.
     func applicationDidBecomeActive(_ notification: Notification) { setupView.refresh() }
@@ -99,6 +102,8 @@ final class SetupView: NSStackView {
         request.isHidden = missing.isEmpty
         keyView.refresh()
     }
+
+    func clearKey() { keyView.clear() }
 
     @objc private func requestAccess() {
         Permissions.requestMissing()

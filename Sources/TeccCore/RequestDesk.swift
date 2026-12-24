@@ -11,6 +11,10 @@ public final class RequestDesk {
         var missingAccess: () -> [String]
         /// Starts the controller if it is not running.
         var control: () async throws -> any MacControl
+        /// Ends a start of the controller that is under way.
+        var cancelControl: () -> Void
+        /// Whether the controller has not ended since.
+        var isControlRunning: () -> Bool
         /// Begins to watch for the user taking over. Nil if that works, otherwise
         /// the name of the access that is missing for it.
         var startWatching: () -> String?
@@ -20,13 +24,16 @@ public final class RequestDesk {
 
         public init(
             key: @escaping () async throws -> String?, missingAccess: @escaping () -> [String],
-            control: @escaping () async throws -> any MacControl, startWatching: @escaping () -> String?,
+            control: @escaping () async throws -> any MacControl, cancelControl: @escaping () -> Void,
+            isControlRunning: @escaping () -> Bool, startWatching: @escaping () -> String?,
             isWatching: @escaping () -> Bool, stopWatching: @escaping () -> Void,
             run: @escaping (_ request: String, _ key: String, _ control: any MacControl) async -> AsyncStream<Progress>
         ) {
             self.key = key
             self.missingAccess = missingAccess
             self.control = control
+            self.cancelControl = cancelControl
+            self.isControlRunning = isControlRunning
             self.startWatching = startWatching
             self.isWatching = isWatching
             self.stopWatching = stopWatching
@@ -79,6 +86,7 @@ public final class RequestDesk {
             guard !wasStopped else { return }
             wasStopped = true
             onProgress(.stopped(reason))
+            parts.cancelControl()
         case .running, .ending: break
         }
         latch.stop(reason)
@@ -125,8 +133,13 @@ public final class RequestDesk {
                 throw Missing(errorDescription: "Tecc cannot tell when you take over, so it did not start. "
                     + "Allow Tecc in System Settings, Privacy & Security, \(access).")
             }
-            // Nothing may wait between the last check for a stop and this: from
-            // here on, the latch keeps the stops.
+            // Nothing may wait between these checks and `resumeByUser()`: it
+            // takes back the stop that an end of the controller has caused. From
+            // there on, the latch keeps the stops.
+            guard parts.isControlRunning() else {
+                parts.stopWatching()
+                throw Missing(errorDescription: "The controller ended while it was starting. Try again.")
+            }
             latch.resumeByUser()
             enter(.running)
             stream = await parts.run(request, key, control)

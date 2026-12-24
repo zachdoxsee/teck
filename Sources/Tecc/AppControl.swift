@@ -12,8 +12,7 @@ struct AppControl: Sendable {
 
     /// True once the app is in front.
     func open(_ name: String) async -> Bool {
-        let home = NSHomeDirectory()
-        guard let app = AppMatch.find(name, among: Self.apps(home: home), excluded: excluded, home: home),
+        guard let app = Self.find(name, excluded: excluded),
               await mayAct(), !latch.isStopped, !Task.isCancelled else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.promptsUserIfNeeded = false
@@ -31,6 +30,12 @@ struct AppControl: Sendable {
         return false
     }
 
+    /// Only looks.
+    static func find(_ name: String, excluded: ExcludedApps) -> AppCandidate? {
+        let home = NSHomeDirectory()
+        return AppMatch.find(name, among: apps(home: home), excluded: excluded, home: home)
+    }
+
     /// Everything that is running or installed, also what must not be opened,
     /// so that a name which fits several apps is noticed.
     private static func apps(home: String) -> [AppCandidate] {
@@ -40,11 +45,12 @@ struct AppControl: Sendable {
         let installed = AppMatch.folders(home: home).flatMap { folder in
             let files = FileManager.default.enumerator(
                 at: URL(filePath: folder), includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                // Not .skipsHiddenFiles: the link to Safari is hidden.
+                options: .skipsPackageDescendants
             )
             return (files?.compactMap { $0 as? URL } ?? []).filter { $0.pathExtension.lowercased() == "app" }
         }
-        return installed.map { candidate($0) } + running
+        return (installed + [URL(filePath: AppMatch.finder)]).map { candidate($0) } + running
     }
 
     private static func candidate(_ url: URL, extraName: String? = nil) -> AppCandidate {

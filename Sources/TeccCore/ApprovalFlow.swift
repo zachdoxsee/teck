@@ -16,9 +16,19 @@ public enum ApprovalClick {
     /// `pressed` is when the mouse button went down.
     public static func isInTime(pressed: TimeInterval, shown: TimeInterval) -> Bool { pressed - shown >= delay }
 
+    /// Why a click does not count, for the user. Nil if it does. Without
+    /// `sourcePIDs`, as for Cancel, it does not matter who clicked.
+    public static func hint(pressed: TimeInterval, shown: TimeInterval, sourcePIDs: [Int64]?) -> String? {
+        if let sourcePIDs, sourcePIDs.isEmpty || !sourcePIDs.allSatisfy({ $0 == 0 }) {
+            return "That click did not come from a mouse or trackpad, so it did not count."
+        }
+        return isInTime(pressed: pressed, shown: shown)
+            ? nil : "That click came too early, so it did not count. Click again."
+    }
+
     /// `sourcePIDs` are those of the press and the release. 0 means hardware.
     public static func allows(pressed: TimeInterval, shown: TimeInterval, sourcePIDs: [Int64]) -> Bool {
-        isInTime(pressed: pressed, shown: shown) && !sourcePIDs.isEmpty && sourcePIDs.allSatisfy { $0 == 0 }
+        hint(pressed: pressed, shown: shown, sourcePIDs: sourcePIDs) == nil
     }
 }
 

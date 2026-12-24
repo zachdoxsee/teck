@@ -37,7 +37,8 @@ struct AppMatchTests {
 
     @Test func theSameAppFoundTwiceIsOneMatch() {
         #expect(find("Notes", [notes, app("/System/Applications/Notes.app", "com.apple.Notes", "Notes")]) == notes.path)
-        let real = "/System/Cryptexes/App/System/Applications/Safari.app"
+        // What macOS gives for the hidden link in /Applications.
+        let real = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
         let link = app("/Applications/Safari.app", "com.apple.Safari", "Safari", resolved: real)
         let running = app(real, "com.apple.Safari", "Safari")
         #expect(find("Safari", [link, running]) == link.path)
@@ -61,7 +62,23 @@ struct AppMatchTests {
                      "/System/Library/CoreServices/It.app"] { #expect(!isOpened(path), "\(path)") }
         // A link must not lead out of them, except to a part of macOS itself.
         #expect(!isOpened("/Applications/It.app", resolved: "/tmp/It.app"))
-        #expect(isOpened("/Applications/It.app", resolved: "/System/Cryptexes/App/System/Applications/It.app"))
+        let cryptex = "/System/Volumes/Preboot/Cryptexes/"
+        #expect(isOpened("/Applications/It.app", resolved: cryptex + "App/System/Applications/It.app"))
+        for resolved in [cryptex + "It.app", cryptex + "OS/It.app", cryptex + "App/System/Library/It.app",
+                         cryptex + "App/System/Applications/../It.app", cryptex + "App/System/Applications/Sub/It.app",
+                         cryptex + "App/System/Applications/A.app/It.app", "/System/Cryptexes/App/It.app"] {
+            #expect(!isOpened("/Applications/It.app", resolved: resolved), "\(resolved)")
+        }
+    }
+
+    @Test func finderIsTheOnlyAppOutsideThem() {
+        let path = "/System/Library/CoreServices/Finder.app"
+        #expect(find("Finder", [app(path, "com.apple.finder", "Finder")]) == path)
+        #expect(find("Finder", [app(path, "org.example.finder", "Finder")]) == nil)
+        #expect(find("Finder", [app(path, "com.apple.finder", "Finder", resolved: "/tmp/Finder.app")]) == nil)
+        #expect(find("Finder", [app("/tmp/Finder.app", "com.apple.finder", "Finder")]) == nil)
+        #expect(find("Dock", [app("/System/Library/CoreServices/Dock.app", "com.apple.dock", "Dock")]) == nil)
+        #expect(find("Dock", [app("/System/Library/CoreServices/Dock.app", "com.apple.finder", "Dock")]) == nil)
     }
 
     @Test func helpersOfExcludedAppsAreExcludedToo() {

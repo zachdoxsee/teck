@@ -581,10 +581,29 @@ private let every: [MacAction] = [
         }
     }
 
-    @Test func anExcludedAppThatComesToTheFrontWhileAskingIsNotTouched() async {
+    private static let helper = screen(
+        vault.controls, bundle: "com.apple.Passwords.MenuBarExtra", app: "Vault app", title: "Vault title"
+    )
+
+    @Test func aHelperOfAnExcludedAppIsNeverDescribed() async throws {
+        #expect(try await Rig(Self.helper).gate().look() == nil)
+        let similar = screen([body], bundle: "com.apple.PasswordsX")
+        #expect(try await Rig(similar).gate().look() != nil)
+    }
+
+    @Test(arguments: every)
+    func aHelperOfAnExcludedAppIsNeverTouched(action: MacAction) async {
+        let rig = Rig(Self.helper)
+        #expect(await rig.gate().perform(action, seen: Self.helper, modelSaysRisky: false)
+            == .refused("Tecc does not work in the app that is in front."))
+        #expect(rig.events == [.look])
+    }
+
+    @Test(arguments: [vault, helper])
+    func anExcludedAppThatComesToTheFrontWhileAskingIsNotTouched(front: ScreenState) async {
         let state = screen([control("Send")])
         let rig = Rig(state)
-        rig.during { event, _ in if event == .approve { rig.show(Self.vault) } }
+        rig.during { event, _ in if event == .approve { rig.show(front) } }
         #expect(await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
             == .refused("Tecc does not work in the app that is in front."))
         #expect(rig.events == [.look, .approve, .look])

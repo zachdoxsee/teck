@@ -23,6 +23,16 @@ struct BarTextTests {
         #expect(text.step == "Done.")
     }
 
+    @Test func itSaysThatAnAppIsBeingOpened() {
+        var text = BarText()
+        text.willAct("Press “New” in “Notes”.")
+        text.apply(.opening("“Mail”"))
+        #expect(text.step == "Opening “Mail”…")
+        // What the model says after this is about the next thing.
+        text.apply(.says("Mail is next."))
+        #expect(text.status == "Mail is next.")
+    }
+
     @Test func aNewRequestBeginsEmpty() {
         var text = BarText()
         text.apply(.says("Old"))

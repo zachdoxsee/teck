@@ -7,7 +7,8 @@ enum Permissions {
         PermissionStatus(
             accessibility: AXIsProcessTrusted(),
             input: CGPreflightPostEventAccess(),
-            screen: CGPreflightScreenCaptureAccess()
+            screen: CGPreflightScreenCaptureAccess(),
+            listening: CGPreflightListenEventAccess()
         )
     }
 
@@ -20,5 +21,6 @@ enum Permissions {
         }
         if !status.input { _ = CGRequestPostEventAccess() }
         if !status.screen { _ = CGRequestScreenCaptureAccess() }
+        if !status.listening { _ = CGRequestListenEventAccess() }
     }
 }

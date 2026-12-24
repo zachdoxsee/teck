@@ -27,6 +27,7 @@ struct RequestDeskTests {
         var missing: [String] = []
         var controlError: (any Error)?
         var holdsControl = false
+        var isControlRunning = true
         var watchProblem: String?
         var isWatching = false
         var steps: [String] = []
@@ -50,6 +51,12 @@ struct RequestDeskTests {
                     if let controlError { throw controlError }
                     return control
                 },
+                cancelControl: { [unowned self] in
+                    steps.append("cancel")
+                    controlError = Broken()
+                    holdsControl = false
+                },
+                isControlRunning: { [unowned self] in isControlRunning },
                 startWatching: { [unowned self] in
                     steps.append("watch")
                     isWatching = watchProblem == nil
@@ -175,17 +182,32 @@ struct RequestDeskTests {
         desk.stop(.button)
         #expect(world.progress == [.stopped(.button)])
         #expect(!desk.send("y"))
-        world.holdsControl = false
         await untilIdle()
+        #expect(world.steps.last == "cancel")
         #expect(world.run == nil)
         #expect(world.latch.isStopped)
         #expect(world.progress == [.stopped(.button)])
         #expect(!world.isWatching)
         // It does not hold back the next one.
+        world.controlError = nil
         desk.send("y")
         await until { world.run != nil }
         world.run?.finish()
         await untilIdle()
+    }
+
+    @Test func aControllerThatHasJustEndedIsNotUsed() async {
+        world.isControlRunning = false
+        // As its end does.
+        world.latch.stop(.connectionLost)
+        desk.send("x")
+        await until { desk.phase == .idle || world.run != nil }
+        world.run?.finish()
+        await untilIdle()
+        #expect(failure == "The controller ended while it was starting. Try again.")
+        #expect(world.run == nil)
+        #expect(world.latch.isStopped)
+        #expect(!world.isWatching)
     }
 
     @Test func aStopWhileItRunsStopsTheLatch() async {

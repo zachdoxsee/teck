@@ -34,22 +34,23 @@ public actor ActionGate {
     private let policy: RiskPolicy
     private let latch: StopLatch
     private let prompts: UserPrompts
-    private let excluded: Set<String>
+    private let excluded: ExcludedApps
     private var isBusy = false
 
-    /// `excluded` holds the bundle IDs of apps that are never read or touched.
+    /// `excluded` holds the bundle IDs of apps that are never read or touched,
+    /// and neither are their helpers.
     public init(control: MacControl, policy: RiskPolicy, latch: StopLatch, prompts: UserPrompts, excluded: Set<String>) {
         self.control = control
         self.policy = policy
         self.latch = latch
         self.prompts = prompts
-        self.excluded = Set(excluded.map { $0.lowercased() })
+        self.excluded = ExcludedApps(excluded)
     }
 
     /// Nil when an excluded app is in front.
     public func look() async throws -> ScreenState? {
         let state = try await control.look()
-        return isExcluded(state) ? nil : state
+        return excluded.contains(state.bundleID) ? nil : state
     }
 
     /// Carries out one action, at most once, if the screen still is as the
@@ -120,7 +121,7 @@ public actor ActionGate {
         } catch {
             throw Refusal(message: "The front window could not be read. Look again.")
         }
-        guard !isExcluded(state) else { throw Refusal(message: "Tecc does not work in the app that is in front.") }
+        guard !excluded.contains(state.bundleID) else { throw Refusal(message: "Tecc does not work in the app that is in front.") }
 
         let (action, target) = try Self.match(action, seen: seen, fresh: state)
         let app = ApprovalText.quoted(state.appName) ?? ApprovalText.quoted(state.bundleID) ?? "an app without a name"
@@ -142,11 +143,6 @@ public actor ActionGate {
             summary: ApprovalText.summary(of: action, target: target, app: app, window: window),
             question: reason.map { ApprovalText.summary(of: action, target: target, app: app, window: window, reason: $0) }
         )
-    }
-
-    /// An app that cannot be told counts as excluded.
-    private func isExcluded(_ state: ScreenState) -> Bool {
-        state.bundleID.allSatisfy(\.isWhitespace) || excluded.contains(state.bundleID.lowercased())
     }
 
     /// Tab can land in a password field, where nothing more may be typed before

@@ -318,7 +318,7 @@ private let done = "Done. Look again to see what changed."
         let final = rig.progress.filter {
             switch $0 {
             case .stopped, .finished, .failed: true
-            case .started, .says, .doing, .needsAllow: false
+            case .started, .says, .doing, .opening, .needsAllow: false
             }
         }
         #expect(final.count == 1, sourceLocation: location)
@@ -995,7 +995,8 @@ private let done = "Done. Look again to see what changed."
         #expect(reply.isError == !works)
         if !works { #expect(reply.text == "Tecc could not open that app, or it is not allowed to.") }
         #expect(rig.opened == ["Mail"])
-        #expect(rig.progress == [.started, .doing("Opening “Mail”")])
+        await rig.settle()
+        #expect(rig.progress == [.started, .opening("“Mail”"), .says("marker")])
     }
 
     // MARK: - Looks and numbers

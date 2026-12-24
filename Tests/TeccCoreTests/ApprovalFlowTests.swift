@@ -57,6 +57,20 @@ struct ApprovalClickTests {
         #expect(!ApprovalClick.allows(pressed: 11, shown: 10, sourcePIDs: []))
         #expect(!ApprovalClick.allows(pressed: 10.2, shown: 10, sourcePIDs: [0, 0]))
     }
+
+    @Test func aClickThatDoesNotCountIsExplained() {
+        let early = "That click came too early, so it did not count. Click again."
+        let notByHand = "That click did not come from a mouse or trackpad, so it did not count."
+        #expect(ApprovalClick.hint(pressed: 10.2, shown: 10, sourcePIDs: [0, 0]) == early)
+        #expect(ApprovalClick.hint(pressed: 11, shown: 10, sourcePIDs: [0, 512]) == notByHand)
+        #expect(ApprovalClick.hint(pressed: 11, shown: 10, sourcePIDs: []) == notByHand)
+        // Clicking again would not help here.
+        #expect(ApprovalClick.hint(pressed: 10.2, shown: 10, sourcePIDs: [512, 512]) == notByHand)
+        #expect(ApprovalClick.hint(pressed: 11, shown: 10, sourcePIDs: [0, 0]) == nil)
+        // For Cancel it does not matter who clicked.
+        #expect(ApprovalClick.hint(pressed: 10.2, shown: 10, sourcePIDs: nil) == early)
+        #expect(ApprovalClick.hint(pressed: 11, shown: 10, sourcePIDs: nil) == nil)
+    }
 }
 
 @MainActor

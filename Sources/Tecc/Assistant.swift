@@ -29,6 +29,7 @@ final class Assistant {
     private let client: Shared<NOCAClient?>
     private var runner: TaskRunner?
     private var closesWhenEnded = false
+    private var isStartingController = false
 
     private final class Shared<Value: Sendable>: Sendable {
         let value: Mutex<Value>
@@ -55,8 +56,10 @@ final class Assistant {
         desk = RequestDesk(latch: latch, parts: .init(
             // Not on the main thread, because macOS can ask the user first.
             key: { [setup] in try await Task.detached { try setup.key() }.value },
-            missingAccess: { Permissions.current().missing },
+            missingAccess: { Permissions.current().missingToStart },
             control: { [unowned self] in try await startController() },
+            cancelControl: { [unowned self] in if isStartingController { controller.stop() } },
+            isControlRunning: { [controller] in controller.isRunning },
             startWatching: { [monitor] in
                 if monitor.start() { return nil }
                 return CGPreflightListenEventAccess() ? "Accessibility" : "Input Monitoring"
@@ -126,6 +129,8 @@ final class Assistant {
         if controller.isRunning, let client = client.value.withLock({ $0 }) { return client }
         // Clears one that has crashed just now.
         controller.stop()
+        isStartingController = true
+        defer { isStartingController = false }
         let started = try await controller.start()
         client.value.withLock { $0 = started }
         return started

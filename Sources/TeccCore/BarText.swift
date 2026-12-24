@@ -39,6 +39,8 @@ public struct BarText: Sendable, Equatable {
             }
         // The gate tells it better, just before each action.
         case .doing, .needsAllow: break
+        // This does not go through the gate.
+        case .opening(let app): willAct("Opening \(app)…")
         case .finished: step = "Done."
         case .failed(let why): (status, step) = (Self.start(of: why), "")
         case .stopped(let reason): (status, step) = (Self.words(for: reason), "")

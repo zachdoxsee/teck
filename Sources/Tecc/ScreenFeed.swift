@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import ImageIO
 @preconcurrency import ScreenCaptureKit
 import TeccCore
@@ -32,9 +32,8 @@ struct ScreenCapture: Sendable {
         // the list was made is left out, instead of slipping in.
         let apps = content.applications.filter { !excluded.contains($0.bundleIdentifier) }
         let filter = SCContentFilter(display: shown, including: apps, exceptingWindows: [])
-        // It shows the menus of the front app.
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-        filter.includeMenuBar = !excluded.contains(front)
+        // It could show the menus and status items of an excluded app.
+        filter.includeMenuBar = false
 
         let scale = Double(filter.pointPixelScale)
         let size = ScreenGeometry.imageSize(

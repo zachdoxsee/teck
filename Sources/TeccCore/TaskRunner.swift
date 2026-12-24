@@ -8,6 +8,8 @@ public enum Progress: Sendable, Equatable {
     case says(String)
     /// What Tecc does next. Can hold the model's own words, so show it as plain text.
     case doing(String)
+    /// An app is being opened. Its name is made safe to show and in quotation marks.
+    case opening(String)
     /// Not sent by `TaskRunner`: the gate asks through `UserPrompts`.
     case needsAllow(String)
     // One of these comes last.
@@ -450,7 +452,7 @@ public actor TaskRunner {
             throw Refusal(message: "name has to be the name of an app.")
         }
         guard mayGoOn else { throw Refusal(message: Self.stoppedMessage) }
-        report(.doing(arguments.why ?? "Opening \(shown)"))
+        report(.opening(shown))
         let isOpen = await openApp(name)
         guard mayGoOn else { throw Refusal(message: Self.stoppedMessage) }
         guard isOpen else { throw Refusal(message: "Tecc could not open that app, or it is not allowed to.") }

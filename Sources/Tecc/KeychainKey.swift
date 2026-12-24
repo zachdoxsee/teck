@@ -77,12 +77,17 @@ final class KeyView: NSStackView {
 
     func refresh() { status.stringValue = form.status }
 
-    @objc private func saveClicked() {
-        status.stringValue = form.save(field.stringValue)
+    /// Forgets what was pasted.
+    func clear() {
         field.stringValue = ""
         // Its undo would bring the key back.
         window?.makeFirstResponder(nil)
         window?.undoManager?.removeAllActions()
+    }
+
+    @objc private func saveClicked() {
+        status.stringValue = form.save(field.stringValue)
+        clear()
     }
 
     @objc private func removeClicked() {

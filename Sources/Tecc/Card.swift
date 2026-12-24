@@ -47,6 +47,9 @@ final class CardButton: NSButton {
 }
 
 final class CardView: NSView {
+    /// Says why a click did not count.
+    let hint = NSTextField(wrappingLabelWithString: "")
+
     init(summary: String, onAllow: @escaping (TimeInterval, [Int64]) -> Void, onCancel: @escaping (TimeInterval) -> Void) {
         super.init(frame: .zero)
         let title = NSTextField(labelWithString: "Allow this?")
@@ -67,9 +70,14 @@ final class CardView: NSView {
         // All of it, as plain text.
         text.string = summary
 
+        hint.font = .systemFont(ofSize: 11)
+        hint.maximumNumberOfLines = 2
+        hint.isSelectable = false
+        hint.preferredMaxLayoutWidth = 290
+
         let cancel = CardButton("Cancel") { pressed, _ in onCancel(pressed) }
         let allow = CardButton("Allow", onPress: onAllow)
-        let buttons = NSStackView(views: [NSView(), cancel, allow])
+        let buttons = NSStackView(views: [hint, NSView(), cancel, allow])
 
         let stack = NSStackView(views: [title, scroll, buttons])
         stack.orientation = .vertical
@@ -104,12 +112,21 @@ final class Card: ApprovalCard {
 
     func show(_ summary: String, answer: @escaping @MainActor (Bool) -> Void) -> Bool {
         close()
-        let shown = ProcessInfo.processInfo.systemUptime
+        // Set once the card is there, since building it takes a moment.
+        var shown = TimeInterval.infinity
+        weak var card: CardView?
+        /// Whether the click counts. If not, the card says why.
+        func counts(_ pressed: TimeInterval, _ sources: [Int64]?) -> Bool {
+            let problem = ApprovalClick.hint(pressed: pressed, shown: shown, sourcePIDs: sources)
+            card?.hint.stringValue = problem ?? ""
+            return problem == nil
+        }
         let view = CardView(summary: summary, onAllow: { pressed, sources in
-            if ApprovalClick.allows(pressed: pressed, shown: shown, sourcePIDs: sources) { answer(true) }
+            if counts(pressed, sources) { answer(true) }
         }, onCancel: { pressed in
-            if ApprovalClick.isInTime(pressed: pressed, shown: shown) { answer(false) }
+            if counts(pressed, nil) { answer(false) }
         })
+        card = view
         let panel = QuietPanel(content: view)
         guard let area = Screens.frontArea else { return false }
         // Above the bar if there is room, and never over its Stop button.
@@ -120,6 +137,7 @@ final class Card: ApprovalCard {
             avoiding: bar.isVisible ? bar.frame : nil
         ))
         panel.orderFrontRegardless()
+        shown = ProcessInfo.processInfo.systemUptime
         guard panel.isVisible else { return false }
         self.panel = panel
         return true

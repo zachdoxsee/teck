@@ -28,6 +28,7 @@ Tecc needs these, granted in System Settings under Privacy & Security:
 
 - Accessibility, to read controls and to send clicks and key presses (the app lists the second as "Keyboard and Mouse Control")
 - Screen Recording, to see the screen
+- Input Monitoring, to notice when you move the mouse or press Escape twice, which stops it
 
 You may need to quit and reopen Tecc after granting Screen Recording.
 

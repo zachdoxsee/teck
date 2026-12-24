@@ -10,7 +10,7 @@ import TeccCore
 /// It only acts while its window is in front, and stops at the first problem.
 /// Leave the mouse alone meanwhile: moving it stops a request, as it should.
 @MainActor
-final class SelfTest: NSObject, NSApplicationDelegate {
+final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private struct Problem: Error {
         let text: String
         init(_ text: String) { self.text = text }
@@ -37,7 +37,7 @@ final class SelfTest: NSObject, NSApplicationDelegate {
 
     private let script = Script()
     private lazy var assistant = Assistant(.init(
-        key: { "none" }, makeModel: { [script] _ in script.model.withLock { $0 } ?? ScriptedModel([]) }, worksOnTecc: true
+        key: { "none" }, makeModel: { [script] _ in script.model.withLock { $0 } ?? ScriptedModel([], app: "", window: "") }, worksOnTecc: true
     ))
     private let pressButton = NSButton(title: pressName, target: nil, action: nil)
     private let clickButton = NSButton(title: "Click Here", target: nil, action: nil)
@@ -46,6 +46,8 @@ final class SelfTest: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var presses = 0, clicks = 0
     private var skipped: [String] = []
+    /// When the field changed, as system uptimes.
+    private var changes: [TimeInterval] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // On another thread, so that it also ends a test that hangs. The
@@ -187,7 +189,7 @@ final class SelfTest: NSObject, NSApplicationDelegate {
                 "y": Int(((center.y - display.minY) / display.height * 1000).rounded()),
                 "risky": false, "why": "The self-test clicks its target.",
             ]),
-        ])
+        ], app: NSRunningApplication.current.localizedName ?? "", window: window.title)
         script.model.withLock { $0 = model }
         guard assistant.desk.send("Self-test") else { throw Problem("the request was not taken") }
         // The bar has given up the keyboard.
@@ -238,33 +240,38 @@ final class SelfTest: NSObject, NSApplicationDelegate {
         return color.redComponent > 0.7 && color.greenComponent < 0.4 && color.blueComponent > 0.7
     }
 
-    /// How long it takes until a long piece of typing has ended after a stop.
+    /// How long a long piece of typing goes on after a stop.
     private func stop(_ client: any MacControl) async throws {
         window?.makeKeyAndOrderFront(nil)
         guard try await wait(for: { self.isInFront }), window?.makeFirstResponder(field) == true else {
             throw Problem("the field did not take the keyboard")
         }
-        func length() -> Int { field.currentEditor()?.string.count ?? 0 }
         let state = try await client.look()
         try checkInFront()
         let text = String(repeating: "stop test ", count: 500)
-        let before = length()
+        changes = []
         assistant.latch.resumeByUser()
-        let typing = Task { await client.perform(.type(text), in: state) }
-        guard try await wait(for: { length() != before }) else { throw Problem("nothing was typed") }
+        let typing = Task.detached {
+            let outcome = await client.perform(.type(text), in: state)
+            return (outcome, ProcessInfo.processInfo.systemUptime)
+        }
+        guard try await wait(for: { !self.changes.isEmpty }) else { throw Problem("nothing was typed") }
 
-        let clock = ContinuousClock()
-        let start = clock.now
+        let stopped = ProcessInfo.processInfo.systemUptime
         assistant.latch.stop(.button)
-        _ = await typing.value
-        let milliseconds = (clock.now - start) / .milliseconds(1)
-        Self.report("stop took \(Int(milliseconds.rounded())) ms")
+        let (outcome, returned) = await typing.value
         // What was sent before the stop may still arrive.
-        try await Task.sleep(for: .milliseconds(200))
-        let typed = length()
-        try await Task.sleep(for: .milliseconds(300))
-        guard length() == typed, typed < text.count else { throw Problem("the typing went on") }
-        guard milliseconds <= Self.longestStop else { throw Problem("it took longer than \(Int(Self.longestStop)) ms") }
+        try await Task.sleep(for: .seconds(1))
+        switch SelfTestChecks.stopResult(stopped: stopped, returned: returned, changes: changes, outcome: outcome) {
+        case .invalid(let why): throw Problem(why)
+        case .took(let milliseconds):
+            Self.report("stop took \(Int(milliseconds.rounded())) ms")
+            guard milliseconds <= Self.longestStop else { throw Problem("it took longer than \(Int(Self.longestStop)) ms") }
+        }
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        changes.append(ProcessInfo.processInfo.systemUptime)
     }
 
     /// A small window with a target in its middle, there on the screen.
@@ -287,6 +294,7 @@ final class SelfTest: NSObject, NSApplicationDelegate {
         let missing = Permissions.current().missing
         guard missing.isEmpty else { throw Problem("Tecc is missing access: \(missing.joined(separator: ", "))") }
 
+        field.delegate = self
         pressButton.target = self
         pressButton.action = #selector(countPress)
         clickButton.target = self

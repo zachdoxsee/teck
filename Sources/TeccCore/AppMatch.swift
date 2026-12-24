@@ -46,6 +46,11 @@ public enum AppMatch {
         return matches.first { isInPlace($0, folders(home: home)) }
     }
 
+    /// The one app outside the folders that may be opened too.
+    public static let finder = "/System/Library/CoreServices/Finder.app"
+    /// Where macOS keeps Safari. The one in /Applications is a hidden link to it.
+    private static let safariFolder = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/"
+
     /// Where apps may be opened from, subfolders included.
     public static func folders(home: String) -> [String] {
         ["/Applications", "/System/Applications", home + "/Applications"]
@@ -66,8 +71,10 @@ public enum AppMatch {
                     && !parts.dropLast().contains { $0.hasSuffix(".app") }
             }
         }
-        // Safari is a link to a part of macOS that only Apple can change.
+        if app.bundleID == "com.apple.finder", app.path == finder, app.resolvedPath == finder { return true }
+        // Only Apple can change what is in that folder.
         return isInside(app.path) && (isInside(app.resolvedPath)
-            || app.resolvedPath.hasPrefix("/System/Cryptexes/") && !app.resolvedPath.contains("/../"))
+            || app.resolvedPath.hasPrefix(safariFolder) && app.resolvedPath.hasSuffix(".app")
+                && !app.resolvedPath.dropFirst(safariFolder.count).contains("/"))
     }
 }
