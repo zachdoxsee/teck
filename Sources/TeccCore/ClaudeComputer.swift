@@ -331,6 +331,9 @@ extension ClaudeComputer {
         First think about the shortest way. Prefer keyboard shortcuts, and use open_app to open an app.
         Return several steps at once when the later ones do not depend on seeing what the earlier ones did.
         A new picture of the screen comes with the results of your steps, so do not take a screenshot yourself.
+        Tecc waits until nothing moves on the screen before it takes that picture, so do not end your steps with wait,
+        except when a web page or a file still has to load. Between two steps, wait only when a window has to open first,
+        and then no longer than 0.5 seconds.
         On this Mac, super is the Command key. type adds text where the cursor is and does not clear the field first.
         Make sensible choices yourself. Ask only when you cannot understand the request.
         Tecc itself asks the user before risky steps, so do not ask for permission.
