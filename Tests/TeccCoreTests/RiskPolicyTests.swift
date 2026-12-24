@@ -64,6 +64,8 @@ private func isAsk(_ verdict: Verdict) -> Bool { if case .ask = verdict { true }
 private func isRefuse(_ verdict: Verdict) -> Bool { if case .refuse = verdict { true } else { false } }
 
 private let point = CGPoint(x: 10, y: 10)
+/// Something selected, where typing needs no question of its own.
+private let body = control("Body", ref: "8", role: "textarea", focused: true)
 
 // MARK: - Risky names
 
@@ -119,14 +121,14 @@ func typedLineBreaksAskWhereTheyCanSendOrRun(place: Place, text: String) {
 
 @Test(arguments: returnRisky)
 func typingWithoutALineBreakIsAllowed(place: Place) {
-    #expect(judge(.type("hello there"), in: place) == .allow)
+    #expect(judge(.type("hello there"), in: place, controls: [body]) == .allow)
     #expect(judge(.setText(ref: "1", text: "hello"), in: place, target: control("Body")) == .allow)
 }
 
 @Test func returnAndLineBreaksAreAllowedInNotes() {
-    #expect(judge(.key(["return"])) == .allow)
-    #expect(judge(.type("one\ntwo")) == .allow)
-    #expect(judge(.setText(ref: "1", text: "one\ntwo"), target: control("Body")) == .allow)
+    #expect(judge(.key(["return"]), controls: [body]) == .allow)
+    #expect(judge(.type("one\ntwo"), controls: [body]) == .allow)
+    #expect(judge(.setText(ref: "1", text: "one\ntwo"), target: control("Body", role: "textarea")) == .allow)
 }
 
 @Test(arguments: [["cmd", "return"], ["command", "enter"], ["Meta", "Return"], ["super", "return"],
@@ -172,7 +174,7 @@ func harmlessControlKeysAreAllowedInTerminals(place: Place, key: String) {
     for keys in [["ctrl", key], [key.uppercased(), "Control"], ["rightcontrol+\(key)"], ["ctrl", "control", key]] {
         #expect(judge(.key(keys), in: place) == .allow)
     }
-    #expect(judge(.key([key]), in: place) == .allow)
+    #expect(judge(.key([key]), in: place, controls: [body]) == .allow)
 }
 
 /// The more telling reasons stay.
@@ -182,7 +184,7 @@ func harmlessControlKeysAreAllowedInTerminals(place: Place, key: String) {
     guard case .ask(let reason) = judge(.key(["ctrl", "space"]), in: place, controls: [control("Delete", focused: true)])
     else { Issue.record("Not asked"); return }
     #expect(reason.contains("Delete"))
-    #expect(judge(.key(["ctrl", "space"]), in: place) == .ask(reason: "Control-Space in Terminal can run a command."))
+    #expect(judge(.key(["ctrl", "space"]), in: place, controls: [body]) == .ask(reason: "Control-Space in Terminal can run a command."))
 }
 
 /// Every way to press Return, and one place for each rule about it.
@@ -196,13 +198,14 @@ func everyReturnKeyIsJudgedAlike(keys: [String]) {
     #expect(isAsk(judge(.key(keys), complete: false)))
     #expect(isAsk(judge(.key(["cmd"] + keys))))
     #expect(isAsk(judge(.key(["tab"] + keys))))
-    #expect(judge(.key(keys)) == .allow)
-    #expect(judge(.key(keys), controls: [control("Body", role: "textarea", focused: true), delete]) == .allow)
+    #expect(isAsk(judge(.key(keys))))
+    // Only on its own does it surely add a line.
+    #expect(isAsk(judge(.key(keys), controls: [body, delete])) == (keys.count > 1))
 }
 
 @Test func mAndJWithoutControlAreNotReturn() {
     for keys in [["m"], ["cmd", "m"], ["option", "j"]] {
-        #expect(judge(.key(keys), in: mail) == .allow)
+        #expect(judge(.key(keys), in: mail, controls: [body]) == .allow)
     }
 }
 
@@ -211,7 +214,8 @@ func everyReturnKeyIsJudgedAlike(keys: [String]) {
 @Test(arguments: [["return"], ["enter"], ["space"], ["Space"], [" "]])
 func returnOrSpaceOnAFocusedRiskyButtonAsks(keys: [String]) {
     #expect(isAsk(judge(.key(keys), controls: [control("Delete", focused: true)])))
-    #expect(judge(.key(keys), controls: [control("Bold", focused: true), control("Delete", ref: "2", role: "text")]) == .allow)
+    let bold = [control("Bold", focused: true), control("Delete", ref: "2", role: "text")]
+    #expect(isAsk(judge(.key(keys), controls: bold)) == ["return", "enter"].contains(keys[0]))
 }
 
 @Test(arguments: ["\n", " "])
@@ -287,7 +291,7 @@ func puttingTextInAPasswordFieldIsRefused(action: MacAction) {
     #expect(isRefuse(judge(.type("secret\n"), in: mail, controls: [password], risky: true)))
 }
 
-@Test(arguments: [["tab"], ["shift", "tab"], ["escape"], ["return"], ["backspace"], ["left"], ["cmd", "a"]])
+@Test(arguments: [["tab"], ["shift", "tab"], ["escape"], ["backspace"], ["left"], ["cmd", "a"]])
 func keysThatPutNoTextInAPasswordFieldAreAllowed(keys: [String]) {
     #expect(judge(.key(keys), controls: [control("Password", protected: true, focused: true)]) == .allow)
 }
@@ -308,7 +312,7 @@ func returnAsksWhenARiskyButtonIsOnScreen(keys: [String], name: String) {
              protected: false, enabled: false, focused: false)],
 ])
 func returnInNotesWithoutAnEnabledRiskyButtonIsAllowed(controls: [Control]) {
-    #expect(judge(.key(["return"]), controls: controls) == .allow)
+    #expect(judge(.key(["return"]), controls: controls + [body]) == .allow)
 }
 
 // MARK: - New lines in text areas
@@ -340,7 +344,7 @@ func pastingInATerminalAsks(place: Place, keys: [String]) {
 
 @Test(arguments: [notes, mail, outlook] + chats)
 func pastingElsewhereIsAllowed(place: Place) {
-    #expect(judge(.key(["cmd", "v"]), in: place) == .allow)
+    #expect(judge(.key(["cmd", "v"]), in: place, controls: [body]) == .allow)
 }
 
 // MARK: - Outlook
@@ -622,15 +626,15 @@ private let returnOrSpace = [MacAction.key(["return"]), .key(["space"]), .type("
 @Test(arguments: returnOrSpace)
 func returnAndSpaceAskWhenNoFocusIsListed(action: MacAction) {
     #expect(isAsk(judge(action, controls: [control("Bold")], complete: false)))
-    #expect(judge(action, controls: [control("Bold")]) == .allow)
+    #expect(isAsk(judge(action, controls: [control("Bold")])))
 }
 
 @Test(arguments: [("button", true), ("textbox", true), ("combobox", true), ("textarea", false)])
-func returnOnAnIncompleteListNeedsATextArea(role: String, asks: Bool) {
+func returnNeedsATextArea(role: String, asks: Bool) {
     let focused = control("Body", role: role, focused: true)
     #expect(isAsk(judge(.key(["return"]), controls: [focused], complete: false)) == asks)
     #expect(isAsk(judge(.type("a\nb"), controls: [focused], complete: false)) == asks)
-    #expect(judge(.key(["return"]), controls: [focused]) == .allow)
+    #expect(isAsk(judge(.key(["return"]), controls: [focused])) == asks)
 }
 
 /// Windows with long documents are often incomplete.
@@ -672,7 +676,8 @@ func navigationAndFunctionKeysNeedNoFocusWarning(key: String) {
 @Test func theFocusWarningIsOnlyForEnteringText() {
     #expect(judge(.key(["tab"]), complete: false) == .allow)
     #expect(judge(.key(["left"]), complete: false) == .allow)
-    #expect(judge(.key(["a"])) == .allow)
+    #expect(isAsk(judge(.key(["a"]))))
+    #expect(judge(.key(["a"]), controls: [body]) == .allow)
     #expect(judge(.setText(ref: "1", text: "a"), target: control("Name", role: "textbox"), complete: false) == .allow)
     #expect(judge(.type("a"), risky: true, complete: false) == .ask(reason: """
         The assistant says this step in Notes may be risky. \
@@ -787,6 +792,8 @@ func anUnnamedPressAsksOnAnIncompleteList(place: Place) {
 // MARK: - Space and Return on something without a name
 
 private let pressing = [MacAction.key(["space"]), .key(["return"]), .type(" "), .type("a\n")]
+/// Return asks on anything but a field, so what is around counts for Space only.
+private func isReturn(_ action: MacAction) -> Bool { [.key(["return"]), .type("a\n")].contains(action) }
 
 @Test(arguments: pressing, ["button", "image", "combobox", "checkbox"])
 func pressingAFocusedUnnamedControlCountsWhatIsInsideAndAround(action: MacAction, role: String) {
@@ -806,9 +813,11 @@ func pressingAFocusedUnnamedControlIgnoresOthers(action: MacAction) {
         control("Send", ref: "3", role: "text", enabled: false, bounds: around),
         control("Pay", ref: "4", role: "text", bounds: box(50, 50, 5, 5)), control("Post", ref: "5", role: "text"),
     ]
-    #expect(judge(action, controls: [blank] + others) == .allow)
+    let general = Verdict.ask(reason: "Return in Notes can send, buy or run something.")
+    #expect(judge(action, controls: [blank] + others) == (isReturn(action) ? general : .allow))
     let bold = control("Bold", ref: "1", focused: true, bounds: close)
-    #expect(judge(action, controls: [bold, control("Delete", ref: "2", role: "row", bounds: around)]) == .allow)
+    #expect(judge(action, controls: [bold, control("Delete", ref: "2", role: "row", bounds: around)])
+        == (isReturn(action) ? general : .allow))
 }
 
 @Test func otherKeysOnAFocusedUnnamedControlAreAllowed() {
@@ -836,7 +845,7 @@ func pressingAFocusedUnnamedControlAsksWhereAnUnnamedPressDoes(action: MacAction
     let blank = control(role == "layout_area" ? "Messages" : "", role: role, focused: true, bounds: close)
     for place in unnamedRisky { #expect(isAsk(judge(action, in: place, controls: [blank]))) }
     #expect(isAsk(judge(action, controls: [blank], complete: false)))
-    #expect(judge(action, controls: [blank]) == .allow)
+    #expect(isAsk(judge(action, controls: [blank])) == isReturn(action))
 }
 
 /// Another control that is listed as focused too, such as the page, does not name it.
@@ -856,7 +865,7 @@ func aNamedAreaDoesNotHideAFocusedUnnamedOne(action: MacAction, role: String) {
     for controls in [[inbox, blank], [blank, inbox]] {
         for place in unnamedRisky { #expect(isAsk(judge(action, in: place, controls: controls))) }
         #expect(isAsk(judge(action, controls: controls, complete: false)))
-        #expect(judge(action, controls: controls) == .allow)
+        #expect(isAsk(judge(action, controls: controls)) == isReturn(action))
     }
     // Beside a text field, the area around it still counts for nothing.
     let field = control("Subject", ref: "3", role: "textbox", focused: true)
@@ -993,11 +1002,12 @@ private func names(in table: [KeyClass: String]) -> [(name: String, keyClass: Ke
 
 private func keyClass(of name: String) -> KeyClass {
     let key = MacAction.key([name])
+    let body = control("Body", role: "textarea", focused: true)
     if RiskPolicy.normalise([name]).allSatisfy(RiskPolicy.heldKeys.contains) { return .modifier }
-    if isAsk(judge(key, in: mail)) { return .actsAsReturn }
+    if isAsk(judge(key, in: mail, controls: [body])) { return .actsAsReturn }
     if isAsk(judge(key, controls: [control("Delete", focused: true)])) { return .actsAsSpace }
-    if isAsk(judge(.key([name, "space"]))) { return .actsAsTab }
-    if isAsk(judge(.key(["cmd", name]), in: finder)) { return .deletes }
+    if isAsk(judge(.key([name, "space"]), controls: [body])) { return .actsAsTab }
+    if isAsk(judge(.key(["cmd", name]), in: finder, controls: [body])) { return .deletes }
     if !isRefuse(judge(key, controls: [control("Password", protected: true, focused: true)])) { return .harmless }
     return isAsk(judge(key, complete: false)) ? .entersText : .guarded
 }

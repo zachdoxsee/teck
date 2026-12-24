@@ -356,6 +356,25 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         #expect(stub.actions.isEmpty)
     }
 
+    /// The system's title comes first. Address fields and buttons with only an
+    /// icon often have none, and say what they are in their description.
+    @Test(arguments: [
+        ("Save", "Saves the file", "Save"), ("", "Send", "Send"), (" \u{E001}", "Send", "Send"), ("Save", "", "Save"),
+        (nil, "smart search field", "smart search field"), (nil, nil, ""), ("\u{E001}", nil, "\u{E001}"),
+    ] as [(String?, String?, String)])
+    func aControlWithoutATitleIsNamedByItsDescription(title: String?, description: String?, name: String) async throws {
+        func text(_ value: String?) -> [String: Any] { value.map { ["status": "present", "value": $0] } ?? ["status": "not_supported"] }
+        let button: [String: Any] = [
+            "ref": "@e1", "depth": 0, "role": "button", "name": text(title), "description": text(description),
+            "actions": ["press"], "protected": false,
+        ]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: button), as: UTF8.self)
+        let stub = StubController { request in
+            request.path == "/accessibility/snapshot" ? .ok(snapshot(id: "state_1", outline: [json])) : nil
+        }
+        #expect(try await stub.client().look().controls.map(\.name) == [name])
+    }
+
     @Test func failsWhenTheControllerRefuses() async {
         let stub = StubController { _ in .error(404, "root_not_found", "The requested root was not found.") }
         let error = await #expect(throws: (any Error).self) { try await stub.client().look() }

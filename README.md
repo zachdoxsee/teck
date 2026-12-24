@@ -22,6 +22,8 @@ The app is signed locally (ad hoc), so macOS may ask for access again after a re
 
 The rules that decide when Tecc must ask you to press Allow recognise English labels only for now.
 
+Return, or a line break in typed text, needs Allow, because it can send a message or run a command. The exceptions are text in Notes, TextEdit and Pages, clearly named search and address fields, and renaming in Finder. Terminals, and code editors with a terminal in them, have none, and pasting there needs Allow too.
+
 ## macOS access
 
 Tecc needs these, granted in System Settings under Privacy & Security:

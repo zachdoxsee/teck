@@ -695,25 +695,38 @@ private struct Bounds: Decodable {
 }
 
 private struct Node: Decodable, TreeItem {
-    struct Name: Decodable { let status: String; let value: String? }
+    struct Field: Decodable {
+        let status: String
+        let value: String?
+        var text: String { status == "present" ? value ?? "" : "" }
+    }
     let ref: String
     let parentRef: String?
     let role: String
-    let name: Name
+    /// The system's title.
+    let name: Field
+    let description: Field?
     let actions: Set<String>
     let bounds: Bounds?
     let protected: Bool
     let enabled, focused: Bool?
     enum CodingKeys: String, CodingKey {
-        case ref, parentRef = "parent_ref", role, name, actions, bounds, protected, enabled, focused
+        case ref, parentRef = "parent_ref", role, name, description, actions, bounds, protected, enabled, focused
     }
 
     var id: String { ref }
     var parentID: String? { parentRef }
 
+    /// Address fields, and buttons with only an icon, often say what they are
+    /// in the description alone.
+    private var label: String {
+        if RiskPolicy.isBlank(name.text), let text = description?.text, !RiskPolicy.isBlank(text) { return text }
+        return name.text
+    }
+
     var control: Control {
         Control(
-            ref: ref, role: role, name: name.status == "present" ? name.value ?? "" : "", actions: actions,
+            ref: ref, role: role, name: label, actions: actions,
             bounds: bounds?.rect, protected: protected, enabled: enabled ?? true, focused: focused ?? false
         )
     }
