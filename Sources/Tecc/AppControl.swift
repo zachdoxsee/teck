@@ -17,7 +17,7 @@ struct AppControl: Sendable {
               await mayAct(), !latch.isStopped, !Task.isCancelled else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.promptsUserIfNeeded = false
-        let mark = recorder?.actionBegins()
+        let mark = recorder?.actionBegins(opensApp: true)
         var isOpened = false
         defer { if let mark { recorder?.actionEnded(mark, wasSent: isOpened) } }
         guard let running = try? await NSWorkspace.shared.openApplication(

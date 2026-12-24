@@ -46,6 +46,8 @@ public final class RequestDesk {
     public private(set) var phase = Phase.idle
     public var onPhase: (Phase) -> Void = { _ in }
     public var onProgress: (Progress) -> Void = { _ in }
+    /// Called directly before the latch is released, which takes back an earlier stop.
+    public var onRelease: () -> Void = {}
 
     private let latch: StopLatch
     private let parts: Parts
@@ -143,6 +145,7 @@ public final class RequestDesk {
                 parts.stopWatching()
                 throw Missing(errorDescription: "The controller ended while it was starting. Try again.")
             }
+            onRelease()
             latch.resumeByUser()
             enter(.running)
             stream = await parts.run(request, key, control)

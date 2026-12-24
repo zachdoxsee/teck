@@ -166,9 +166,106 @@ struct RunRecorderTests {
         recorder.cancelled(recorder.stopped(.button))
         let run = finish()
         #expect(run.stop == MeasuredRun.Stop(
-            reason: .stopButton, wasPlanned: false, millisecondsUntilLastActionReturnedAndAllCancelled: nil
+            reason: .stopButton, wasPlanned: false, millisecondsUntilLastActionReturnedAndAllCancelled: nil,
+            lastActionWasOpeningAnApp: false
         ))
         #expect(run.actions == 1)
+    }
+
+    @Test func aStopAfterTheEndIsNotPartOfTheRun() {
+        recorder.begin()
+        recorder.apply(.finished)
+        recorder.cancelled(recorder.stopped(.button))
+        #expect(finish().stop == nil)
+        // Nor does it change the stop that ended the run.
+        recorder.begin()
+        let first = recorder.stopped(.mouseMoved)
+        time.pass(0.1)
+        recorder.cancelled(first)
+        recorder.apply(.stopped(.mouseMoved))
+        time.pass(5)
+        recorder.cancelled(recorder.stopped(.button))
+        let stop = finish().stop
+        #expect(stop?.reason == .mouseMoved)
+        #expect((stop?.millisecondsUntilLastActionReturnedAndAllCancelled ?? 0) < 101)
+    }
+
+    /// Such as one from the controller's end while it was started again.
+    @Test func aStopThatWasTakenBackIsForgotten() {
+        recorder.begin()
+        let early = recorder.stopped(.connectionLost)
+        recorder.forgetEarlierStop()
+        #expect(recorder.isSettled)
+        let real = recorder.stopped(.mouseMoved)
+        recorder.cancelled(early)
+        #expect(!recorder.isSettled)
+        recorder.cancelled(real)
+        recorder.apply(.stopped(.mouseMoved))
+        #expect(finish().stop?.reason == .mouseMoved)
+
+        recorder.begin()
+        recorder.cancelled(recorder.stopped(.connectionLost))
+        recorder.forgetEarlierStop()
+        recorder.apply(.finished)
+        #expect(finish().stop == nil)
+    }
+
+    @Test func aStopSaysWhetherAnAppWasOpenedLast() {
+        for opensApp in [true, false] {
+            recorder.begin()
+            recorder.actionEnded(recorder.actionBegins(opensApp: !opensApp), wasSent: true)
+            let last = recorder.actionBegins(opensApp: opensApp)
+            let stop = recorder.stopped(.button)
+            recorder.actionEnded(last, wasSent: true)
+            recorder.cancelled(stop)
+            recorder.apply(.stopped(.button))
+            #expect(finish().stop?.lastActionWasOpeningAnApp == opensApp)
+        }
+    }
+
+    @MainActor @Test func waitingForAllowIsTimed() {
+        recorder.begin()
+        let observed = ObservedCard(FakeCard(), recorder: recorder)
+        time.pass(1)
+        for seconds in [2.0, 3] {
+            _ = observed.show("") { _ in }
+            time.pass(seconds)
+            observed.close()
+            time.pass(1)
+        }
+        // Closing it again changes nothing.
+        observed.close()
+        #expect(finish().secondsWaitingForAllow == 5)
+        _ = observed.show("") { _ in }
+        time.pass(4)
+        recorder.apply(.stopped(.button))
+        // It goes a little after the end.
+        time.pass(1)
+        observed.close()
+        #expect(finish().secondsWaitingForAllow == 9)
+        #expect(finish().totalSeconds == 12)
+    }
+
+    private struct FakeModel: LiveModel {
+        let fails: Bool
+        let events = AsyncStream<ModelEvent> { $0.finish() }
+        func connect() async throws { if fails { throw CancellationError() } }
+        func send(text: String) async throws {}
+        func send(frame jpeg: Data) async throws {}
+        func send(result: String, isError: Bool, for call: ToolCall) async throws {}
+        func close() async {}
+    }
+
+    @Test func aSessionBeginsWhenTheModelIsConnected() async {
+        recorder.begin()
+        recorder.apply(.failed("There is no Gemini key yet."))
+        #expect(!recorder.hasSession)
+        try? await ObservedModel(FakeModel(fails: true), recorder: recorder).connect()
+        #expect(!recorder.hasSession)
+        try? await ObservedModel(FakeModel(fails: false), recorder: recorder).connect()
+        #expect(recorder.hasSession)
+        recorder.begin()
+        #expect(!recorder.hasSession)
     }
 
     /// The latch can still be stopped from the time before.
@@ -231,7 +328,13 @@ struct RunRecorderTests {
         // These count the session so far.
         usage(#"{"event_type":"interaction.status_update","usage":{"total_tokens":500}}"#)
         usage(#"{"event_type":"interaction.completed","usage":{"total_tokens":500}}"#)
-        #expect(finish().tokens == ["total_tokens": 15, "input_tokens": 10])
+        usage(#"{"event_type":"interaction.completed","usage":{"total_tokens":600}}"#)
+        // Nothing in it, so the one before is still the latest.
+        usage(#"{"event_type":"interaction.completed","usage":{}}"#)
+        let run = finish()
+        #expect(run.tokens == ["total_tokens": 15, "input_tokens": 10])
+        #expect(run.latestCumulativeTokens == ["total_tokens": 600])
+        #expect(run.skippedTokenCounts == 0)
     }
 
     @Test func tokensAreKeptByKind() {
@@ -262,6 +365,22 @@ struct RunRecorderTests {
         #expect(finish().tokens == nil)
     }
 
+    @Test(arguments: [
+        (#"{"event_type":"usage_update","usage":{"total_tokens":1,"SECRET_tokens":2,"count":4}}"#, 2),
+        (#"{"event_type":"usage_update","usage":{"SECRET":{"total_tokens":2,"more":[{"tokens":1},3]}}}"#, 3),
+        (#"{"event_type":"usage_update","usage":{"total_tokens":"12","input_tokens":-1,"output_tokens":1.5}}"#, 3),
+        (#"{"event_type":"interaction.completed","usage":{"SECRET_tokens":2}}"#, 1),
+        ("[]", 1),
+        // No counts at all.
+        (#"{"event_type":"usage_update","usage":{"id":"x","cached_tokens":null,"final":true}}"#, 0),
+        (#"{"event_type":"usage_update","usage":{"input_tokens_by_modality":[{"modality":"SECRET","tokens":4}]}}"#, 0),
+    ])
+    func whatIsLeftOutIsCounted(json: String, skipped: Int) {
+        recorder.begin()
+        usage(json)
+        #expect(finish().skippedTokenCounts == skipped)
+    }
+
     // MARK: - What is written
 
     @Test func nothingFromOutsideGetsIntoAResult() async throws {
@@ -277,6 +396,7 @@ struct RunRecorderTests {
         _ = await observed.perform(.type("SECRET"), in: screen)
         usage(#"{"event_type":"usage_update","SECRET":"SECRET","usage":{"total_tokens":1,"SECRET":2,"SECRET_tokens":3,"#
             + #""input_tokens_by_modality":[{"modality":"SECRET","tokens":4}],"text":"SECRET"}}"#)
+        usage(#"{"event_type":"SECRET","usage":{"total_tokens":1,"SECRET_tokens":3}}"#)
         recorder.apply(.failed("SECRET"))
         let text = String(decoding: try MeasurementFile.encode(MeasuredRuns(runs: [finish()])), as: UTF8.self)
         #expect(!text.uppercased().contains("SECRET"))

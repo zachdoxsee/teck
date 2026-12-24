@@ -77,6 +77,7 @@ final class Assistant {
             run: { [unowned self] in await run($0, key: $1, control: $2) }
         ))
         desk.onPhase = { [unowned self] in changed(to: $0) }
+        desk.onRelease = { setup.recorder?.forgetEarlierStop() }
         desk.onProgress = { [unowned self] progress in
             latest = progress
             setup.recorder?.apply(progress)
@@ -161,8 +162,10 @@ final class Assistant {
         let apps = AppControl(excluded: ExcludedApps(excluded), latch: latch, recorder: recorder) { [weak self] in
             await self?.mayAct() == true
         }
+        let model = setup.makeModel(key)
+        let observedModel: any LiveModel = if let recorder { ObservedModel(model, recorder: recorder) } else { model }
         let runner = TaskRunner(
-            model: setup.makeModel(key), gate: gate, latch: latch, screen: feed, openApp: { await apps.open($0) },
+            model: observedModel, gate: gate, latch: latch, screen: feed, openApp: { await apps.open($0) },
             onUsage: { recorder?.used($0) }
         )
         self.runner = runner

@@ -83,6 +83,24 @@ struct MeasuredTaskTests {
     }
 }
 
+struct StartCheckTests {
+    @Test func whatIsMissingIsNamed() {
+        #expect(StartCheck.problem(hasKey: true, missingAccess: []) == nil)
+        let key = StartCheck.problem(hasKey: false, missingAccess: [])
+        #expect(key?.contains("no Gemini key") == true)
+        let both = StartCheck.problem(hasKey: false, missingAccess: ["Accessibility", "Screen Recording"])
+        #expect(both?.contains("no Gemini key") == true)
+        #expect(both?.contains("Accessibility, Screen Recording") == true)
+    }
+
+    @Test func aClickOnANewQuestionDoesNotCountAtOnce() {
+        #expect(!AnswerClick.counts(pressed: 10.2, shown: 10))
+        #expect(!AnswerClick.counts(pressed: 10.99, shown: 10))
+        #expect(!AnswerClick.counts(pressed: 9, shown: 10))
+        #expect(AnswerClick.counts(pressed: 11, shown: 10))
+    }
+}
+
 struct SettingWatchTests {
     @Test func theChangeAndTheReturnHaveToBeSeen() {
         for (values, isDone) in [

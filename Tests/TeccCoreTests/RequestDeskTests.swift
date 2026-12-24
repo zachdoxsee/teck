@@ -114,6 +114,19 @@ struct RequestDeskTests {
         #expect(world.phases == [.preparing, .running, .ending, .idle])
     }
 
+    /// A stop after this one is real, so nothing may be forgotten later.
+    @Test func itSaysSoBeforeItReleasesTheLatch() async {
+        world.latch.stop(.connectionLost)
+        var wasStopped: [Bool] = []
+        desk.onRelease = { [world] in wasStopped.append(world.latch.isStopped) }
+        desk.send("x")
+        await until { world.run != nil }
+        #expect(wasStopped == [true])
+        world.run?.finish()
+        await untilIdle()
+        #expect(wasStopped == [true])
+    }
+
     @Test func theNextOneWaitsUntilEverythingHasEnded() async {
         world.control.isHeld.withLock { $0 = true }
         #expect(desk.send("one"))

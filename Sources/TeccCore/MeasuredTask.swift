@@ -67,6 +67,28 @@ public struct MeasuredTask: Decodable, Sendable {
     }
 }
 
+/// What is looked at before a run is put down. A run that cannot start says
+/// nothing about the model.
+public enum StartCheck {
+    /// What the user has to do first. Nil if nothing.
+    public static func problem(hasKey: Bool, missingAccess: [String]) -> String? {
+        var problems: [String] = []
+        if !hasKey { problems.append("There is no Gemini key yet.") }
+        if !missingAccess.isEmpty { problems.append("Tecc is missing access: \(missingAccess.joined(separator: ", ")).") }
+        guard !problems.isEmpty else { return nil }
+        return problems.joined(separator: " ") + " Quit, open Tecc without --measure and see to it there. Nothing was recorded."
+    }
+}
+
+/// Which clicks on an answer count. Times are system uptimes.
+public enum AnswerClick {
+    /// So that the second click of a double-click cannot answer the question
+    /// that has just appeared.
+    static let delay: TimeInterval = 1
+
+    public static func counts(pressed: TimeInterval, shown: TimeInterval) -> Bool { pressed - shown >= delay }
+}
+
 /// Follows a setting that is on or off.
 public struct SettingWatch: Sendable {
     private let first: Bool

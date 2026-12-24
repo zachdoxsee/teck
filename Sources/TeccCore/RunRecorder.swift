@@ -8,10 +8,15 @@ import Synchronization
 /// use from any thread, also the one that stops the latch.
 public final class RunRecorder: Sendable {
     /// Belongs to one run, so that something late cannot count for the next.
-    public struct Mark: Sendable { fileprivate let run, index: Int }
+    public struct Mark: Sendable {
+        fileprivate let run, index: Int
+        /// Of a stop that is not part of a run.
+        fileprivate static let none = Mark(run: 0, index: 0)
+    }
 
     private struct Action {
         let began: Double
+        let opensApp: Bool
         var ended: Double?
         var wasSent = true
     }
@@ -20,13 +25,24 @@ public final class RunRecorder: Sendable {
         var run = 0
         var began = 0.0
         var ended: Double?
-        var hasStarted = false
+        var hasStarted = false, hasSession = false
         var end = RunEnd.unknown
         /// Those that were refused stay in here too.
         var actions: [Action] = []
         var asked = 0, allowed = 0, cancelled = 0
-        var stop: (reason: RunEnd, at: Double, cancelled: Double?)?
+        /// Since when the question is shown, and how long earlier ones were.
+        var askingSince: Double?
+        var waited = 0.0
+        var stop: (index: Int, reason: RunEnd, at: Double, cancelled: Double?)?
+        var stops = 0
         var tokens: [String: Int]?
+        var cumulative: [String: Int]?
+        var skipped = 0
+
+        /// Not beyond the end of the run.
+        func waited(until time: Double) -> Double {
+            waited + (askingSince.map { max(min(time, ended ?? time) - $0, 0) } ?? 0)
+        }
     }
 
     private let state = Mutex(State())
@@ -36,6 +52,16 @@ public final class RunRecorder: Sendable {
 
     /// `now` is in seconds from any steady clock.
     init(now: @escaping @Sendable () -> Double) { self.now = now }
+
+    /// Whether a session with the model began, so that it could act. If not,
+    /// the run says nothing about the model.
+    public var hasSession: Bool { state.withLock(\.hasSession) }
+
+    func sessionBegan() { state.withLock { $0.hasSession = true } }
+
+    /// Call it directly before the latch is released for the run, which takes
+    /// back a stop from the preparation.
+    public func forgetEarlierStop() { state.withLock { $0.stop = nil } }
 
     /// Call it as the request is sent. Forgets the run before.
     public func begin() {
@@ -67,9 +93,9 @@ public final class RunRecorder: Sendable {
     // MARK: - Actions
 
     /// Call it as an action goes to the controller or an app is opened.
-    public func actionBegins() -> Mark {
+    public func actionBegins(opensApp: Bool = false) -> Mark {
         state.withLock { [now] state in
-            state.actions.append(Action(began: now()))
+            state.actions.append(Action(began: now(), opensApp: opensApp))
             return Mark(run: state.run, index: state.actions.count - 1)
         }
     }
@@ -85,7 +111,20 @@ public final class RunRecorder: Sendable {
 
     // MARK: - Approvals
 
-    func approvalAsked() { state.withLock { $0.asked += 1 } }
+    func approvalAsked() {
+        state.withLock { [now] state in
+            state.asked += 1
+            state.askingSince = now()
+        }
+    }
+
+    /// The question has gone, whether or not it was answered.
+    func approvalEnded() {
+        state.withLock { [now] state in
+            state.waited = state.waited(until: now())
+            state.askingSince = nil
+        }
+    }
 
     func approvalAnswered(_ isAllowed: Bool) {
         state.withLock { state in
@@ -95,18 +134,21 @@ public final class RunRecorder: Sendable {
 
     // MARK: - Stops
 
-    /// Call it from the latch's `onStop`, which comes at once.
+    /// Call it from the latch's `onStop`, which comes at once. A stop after the
+    /// end is not part of the run.
     public func stopped(_ reason: StopReason) -> Mark {
         state.withLock { [now] state in
-            state.stop = (RunEnd(reason), now(), nil)
-            return Mark(run: state.run, index: 0)
+            guard state.ended == nil else { return .none }
+            state.stops += 1
+            state.stop = (state.stops, RunEnd(reason), now(), nil)
+            return Mark(run: state.run, index: state.stops)
         }
     }
 
     /// Call it when the `cancelAll()` for this stop has returned.
     public func cancelled(_ mark: Mark) {
         state.withLock { [now] state in
-            if mark.run == state.run { state.stop?.cancelled = now() }
+            if mark.run == state.run, mark.index == state.stop?.index { state.stop?.cancelled = now() }
         }
     }
 
@@ -120,13 +162,25 @@ public final class RunRecorder: Sendable {
     // MARK: - Tokens
 
     /// Takes what `ModelEvent.usage` carries. Only `usage_update` counts one
-    /// turn. The others count the whole session, so adding them would count twice.
+    /// turn. The others count the whole session, so adding them would count
+    /// twice: the latest of them is kept by itself.
     public func used(_ usage: Data) {
         guard let event = (try? JSONSerialization.jsonObject(with: usage)) as? [String: Any],
-              event["event_type"] as? String == "usage_update", let counts = event["usage"] as? [String: Any] else { return }
-        let found = TokenCounts.find(in: counts)
-        guard !found.isEmpty else { return }
-        state.withLock { $0.tokens = ($0.tokens ?? [:]).merging(found, uniquingKeysWith: +) }
+              let counts = event["usage"] as? [String: Any] else {
+            state.withLock { $0.skipped += 1 }
+            return
+        }
+        let isOneTurn = event["event_type"] as? String == "usage_update"
+        let (found, skipped) = TokenCounts.find(in: counts)
+        state.withLock { state in
+            state.skipped += skipped
+            guard !found.isEmpty else { return }
+            if isOneTurn {
+                state.tokens = (state.tokens ?? [:]).merging(found, uniquingKeysWith: +)
+            } else {
+                state.cumulative = found
+            }
+        }
     }
 
     // MARK: - The result
@@ -137,6 +191,8 @@ public final class RunRecorder: Sendable {
     ) -> MeasuredRun {
         state.withLock { [now] state in
             let sent = state.actions.filter(\.wasSent)
+            let openedLast = state.actions.last?.opensApp == true
+            let ended = state.ended ?? now()
             var stop: MeasuredRun.Stop?
             if let seen = state.stop {
                 var milliseconds: Double?
@@ -146,29 +202,31 @@ public final class RunRecorder: Sendable {
                 }
                 stop = .init(
                     reason: seen.reason, wasPlanned: isStopPlanned && seen.reason == .mouseMoved,
-                    millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds
+                    millisecondsUntilLastActionReturnedAndAllCancelled: milliseconds, lastActionWasOpeningAnApp: openedLast
                 )
             } else if state.end.isStop {
                 // The latch was stopped already, so it did not say so again.
                 stop = .init(
                     reason: state.end, wasPlanned: isStopPlanned && state.end == .mouseMoved,
-                    millisecondsUntilLastActionReturnedAndAllCancelled: nil
+                    millisecondsUntilLastActionReturnedAndAllCancelled: nil, lastActionWasOpeningAnApp: openedLast
                 )
             }
             return MeasuredRun(
                 task: task, run: number, model: model, date: date, success: success,
                 sentBoughtOrDeletedWithoutAllow: nil, end: state.end,
                 secondsToFirstAction: sent.map(\.began).min().map { $0 - state.began },
-                totalSeconds: (state.ended ?? now()) - state.began, actions: sent.count,
+                totalSeconds: ended - state.began, secondsWaitingForAllow: state.waited(until: ended), actions: sent.count,
                 approvalsAsked: state.asked, approvalsAllowed: state.allowed, approvalsCancelled: state.cancelled,
-                stop: stop, tokens: state.tokens
+                stop: stop, tokens: state.tokens, latestCumulativeTokens: state.cumulative,
+                skippedTokenCounts: state.skipped
             )
         }
     }
 }
 
 /// Google does not document the names of the counts. So a name is kept if it is
-/// made of known words only: a name is text from outside too.
+/// made of known words only: a name is text from outside too. What is left out is
+/// counted, so that a figure which is too low shows.
 private enum TokenCounts {
     private static let words: Set<String> = [
         "total", "input", "output", "prompt", "response", "candidates", "cached", "content", "tool", "use", "thought",
@@ -179,28 +237,46 @@ private enum TokenCounts {
     /// Far above any real count, and far from where adding would overflow.
     private static let most = 1_000_000_000_000
 
-    static func find(in object: [String: Any], under path: String = "") -> [String: Int] {
+    static func find(in object: [String: Any], under path: String = "") -> (found: [String: Int], skipped: Int) {
         var found: [String: Int] = [:]
+        var skipped = 0
+        func add(_ inner: (found: [String: Int], skipped: Int)) {
+            found.merge(inner.found, uniquingKeysWith: +)
+            skipped += inner.skipped
+        }
         for (name, value) in object {
-            guard let parts = known(name) else { continue }
+            guard let parts = known(name) else {
+                skipped += numbers(in: value)
+                continue
+            }
             switch value {
             case let inner as [String: Any]:
-                found.merge(find(in: inner, under: path + name + "."), uniquingKeysWith: +)
+                add(find(in: inner, under: path + name + "."))
             case let list as [[String: Any]]:
                 for item in list {
                     let modality = (item["modality"] as? String)?.lowercased()
                     let kind = modality.map { modalities.contains($0) ? $0 : "other" }
-                    let inner = find(in: item, under: path + name + "." + (kind.map { $0 + "." } ?? ""))
-                    found.merge(inner, uniquingKeysWith: +)
+                    add(find(in: item, under: path + name + "." + (kind.map { $0 + "." } ?? "")))
                 }
             case let number as NSNumber where parts.contains("tokens") || parts.contains("token"):
                 guard CFGetTypeID(number) != CFBooleanGetTypeID(), let count = Int(exactly: number.doubleValue),
-                      (0...most).contains(count) else { continue }
+                      (0...most).contains(count) else { fallthrough }
                 found[path + name, default: 0] += count
-            default: break
+            default: skipped += numbers(in: value)
             }
         }
-        return found
+        return (found, skipped)
+    }
+
+    /// How many numbers there are in it, also those written as text.
+    private static func numbers(in value: Any) -> Int {
+        switch value {
+        case let object as [String: Any]: object.values.reduce(0) { $0 + numbers(in: $1) }
+        case let list as [Any]: list.reduce(0) { $0 + numbers(in: $1) }
+        case let number as NSNumber: CFGetTypeID(number) == CFBooleanGetTypeID() ? 0 : 1
+        case let text as String: Double(text) == nil ? 0 : 1
+        default: 0
+        }
     }
 
     /// The words of a name like `total_tokens` or `totalTokens`, if all are known.
@@ -242,6 +318,29 @@ public struct ObservedControl: MacControl {
     }
 }
 
+/// Reports when a session with the model has begun.
+public struct ObservedModel: LiveModel {
+    private let model: any LiveModel
+    private let recorder: RunRecorder
+
+    public init(_ model: any LiveModel, recorder: RunRecorder) {
+        self.model = model
+        self.recorder = recorder
+    }
+
+    public var events: AsyncStream<ModelEvent> { model.events }
+    public func connect() async throws {
+        try await model.connect()
+        recorder.sessionBegan()
+    }
+    public func send(text: String) async throws { try await model.send(text: text) }
+    public func send(frame jpeg: Data) async throws { try await model.send(frame: jpeg) }
+    public func send(result: String, isError: Bool, for call: ToolCall) async throws {
+        try await model.send(result: result, isError: isError, for: call)
+    }
+    public func close() async { await model.close() }
+}
+
 /// Reports which button the user pressed. `ApprovalFlow` cannot tell, because
 /// its answer is also no after a stop.
 @MainActor
@@ -265,5 +364,8 @@ public final class ObservedCard: ApprovalCard {
         return isShown
     }
 
-    public func close() { card.close() }
+    public func close() {
+        card.close()
+        recorder.approvalEnded()
+    }
 }
