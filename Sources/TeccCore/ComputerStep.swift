@@ -5,8 +5,8 @@ public struct UnreadableStep: Error, Equatable {
     public let message: String
 }
 
-/// One step on this Mac. Places are in the picture the model saw, from 0 at
-/// the left or top to 999 at the right or bottom.
+/// One step on this Mac. Places are thousandths of the width and height of the
+/// picture the model saw, from its top left corner: 0 to 999.
 public enum ComputerStep: Sendable, Equatable {
     case openApp(String)
     /// In seconds.
@@ -155,9 +155,10 @@ struct SafetyDecision {
 
     var isBlocked: Bool { decision.hasPrefix("block") }
 
-    /// Anything that is not clearly allowed needs the user's yes.
+    /// Anything that is not clearly allowed needs the user's yes. Nobody is
+    /// asked about a blocked step, which is refused anyway.
     var confirm: String? {
-        guard !Self.allowed.contains(decision) else { return nil }
+        guard !isBlocked, !Self.allowed.contains(decision) else { return nil }
         return ApprovalText.cleaned(explanation, limit: 200) ?? "Google asks you to confirm this step."
     }
 }

@@ -344,7 +344,7 @@ struct GeminiComputerTests {
         (400, #"{"error": {"code": "invalid_request", "message": "Bad\n field."}}"#, ComputerModelError.refused("Bad field.")),
         (400, "", .refused("")),
         (400, #"{"error": {"message": "API key not valid. Please pass a valid API key."}}"#, .keyRefused),
-        (401, "", .keyRefused), (403, "", .keyRefused), (402, "", .limitReached), (404, "", .modelNotAvailable),
+        (401, "", .keyRefused), (403, "", .modelNotAvailable), (403, "API key not valid", .keyRefused), (402, "", .limitReached), (404, "", .modelNotAvailable),
     ])
     func otherErrorsAreNotTriedAgain(status: Int, body: String, error: ComputerModelError) async {
         let service = FakeService([.body(body, status: status), finished])

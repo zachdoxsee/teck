@@ -50,7 +50,7 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
         // Ephemeral: no picture or answer is written to disk.
         let session = URLSession(configuration: .ephemeral)
         self.init(apiKey: apiKey, model: model, thinking: thinking, clock: ContinuousClock()) { request in
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request, delegate: NoRedirect())
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
     }
@@ -173,16 +173,18 @@ public actor GeminiComputer: ComputerModel, CustomReflectable {
     }
 
     private func failure(_ status: Int, _ body: Data) -> ComputerModelError {
+        let text = String(decoding: body, as: UTF8.self).lowercased()
         switch status {
-        case 401, 403: return .keyRefused
+        case 401: return .keyRefused
+        // A good key can still be without access to this model.
+        case 403: return text.contains("api key not valid") || text.contains("api_key") ? .keyRefused : .modelNotAvailable
         case 402, 429: return .limitReached
         case 404: return .modelNotAvailable
         case 500...: return .serviceFailed
         default: break
         }
         // A wrong key is also answered with 400.
-        let text = String(decoding: body, as: UTF8.self)
-        if text.contains("API_KEY_INVALID") || text.lowercased().contains("api key") { return .keyRefused }
+        if text.contains("api_key_invalid") || text.contains("api key not valid") { return .keyRefused }
         let error = Self.object(body)?["error"] as? [String: Any]
         return .refused(clean(error?["message"] as? String ?? ""))
     }
@@ -329,4 +331,12 @@ extension GeminiComputer {
             ],
         ]
     }
+}
+
+/// The key travels in a header, which must not follow to another address.
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? { nil }
 }

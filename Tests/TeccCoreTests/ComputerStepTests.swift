@@ -79,7 +79,10 @@ struct ComputerStepTests {
     /// The policy and the step must agree on what is pressed.
     @Test func thePolicyLeavesTheNamesAsTheyAre() throws {
         for key in ["Enter", "Meta", "Alt", "Backspace", "forward_delete", "PageUp", "Escape", "fn", "Control"] {
-            guard case .key(let names) = try read("press_key", #"{"key": "\#(key)"}"#) else { return }
+            guard case .key(let names) = try read("press_key", #"{"key": "\#(key)"}"#) else {
+                Issue.record("\(key) was not read as a key")
+                continue
+            }
             #expect(RiskPolicy.normalise(names) == names)
         }
     }
