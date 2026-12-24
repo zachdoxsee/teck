@@ -457,18 +457,11 @@ private let every: [MacAction] = [
         #expect(await rig.gate().perform(.key(["space"]), seen: state, modelSaysRisky: false) == .refused("You said no"))
     }
 
-    @Test func anIncompleteListAsksForReturn() async {
-        let state = screen([control("Name", role: "textbox", focused: true)], complete: false)
-        let rig = Rig(state, answer: false)
-        #expect(await rig.gate().perform(.key(["return"]), seen: state, modelSaysRisky: false) == .refused("You said no"))
-        #expect(await rig.gate().perform(.type("ab c"), seen: state, modelSaysRisky: false) == .done)
-    }
-
     @Test func spaceOnAnUnnamedControlNamesWhatItHolds() async {
         let state = screen([control("", focused: true), control("Delete", ref: "2", role: "text", bounds: inner)])
         let rig = Rig(state, answer: false)
         #expect(await rig.gate().perform(.key(["space"]), seen: state, modelSaysRisky: false) == .refused("You said no"))
-        #expect(rig.questions.first?.contains("can press “Delete”.") == true)
+        #expect(rig.questions.first?.contains("This presses “Delete” in “Notes”.") == true)
     }
 
     // MARK: - Tab
@@ -531,9 +524,9 @@ private let every: [MacAction] = [
 
     /// The target is the same, but the approval gave a different reason.
     @Test func anotherReasonAfterAllowIsNotAskedAgain() async {
-        let shop = screen([control("Continue")], title: "Checkout")
+        let shop = screen([control("")], title: "Checkout")
         let rig = Rig(shop)
-        rig.during { event, _ in if event == .approve { rig.show(screen([control("Continue")])) } }
+        rig.during { event, _ in if event == .approve { rig.show(screen([control("")])) } }
         #expect(await rig.gate().perform(.press(ref: "1"), seen: shop, modelSaysRisky: false) == changed)
         #expect(rig.events == [.look, .approve, .look])
     }
@@ -623,7 +616,7 @@ private let every: [MacAction] = [
         #expect(await rig.gate().perform(.type("Hi “you”,  see 5 < 6\n"), seen: state, modelSaysRisky: false) == .done)
         #expect(rig.questions == ["""
             Type in “Mail”, window “Window”, with “Message” selected.
-            Return in “Mail” can send, buy or run something.
+            Return in “Mail” can send a message.
             The text, up to the end of this message:
             Hi “you”,  see 5 < 6⟨Return⟩
             """])
@@ -653,7 +646,7 @@ private let every: [MacAction] = [
         #expect(rig.questions.first?.hasSuffix("\ncmd + shift + return") == true)
     }
 
-    @Test(arguments: [(["cmd", "keypad_enter"], "\ncmd + return"), (["ctrl", "m"], " Control-M acts as Return.\nThe keys, up to the end of this message:\nctrl + m")])
+    @Test(arguments: [(["cmd", "keypad_enter"], "\ncmd + return"), (["ctrl", "m"], "\nControl-M in “Terminal” can run a command.\nThe keys, up to the end of this message:\nctrl + m")])
     func theApprovalShowsWhatActsAsReturn(keys: [String], end: String) async {
         let state = ScreenState(
             stateID: "s", bundleID: "com.apple.Terminal", appName: "Terminal", windowTitle: "zsh", controls: [], isComplete: true
@@ -668,12 +661,6 @@ private let every: [MacAction] = [
         let state = screen([control("Send")], title: title), rig = Rig(state)
         _ = await rig.gate().perform(.press(ref: "1"), seen: state, modelSaysRisky: false)
         #expect(rig.questions == ["Press “Send” in “Notes”.\nThis presses “Send” in “Notes”."])
-    }
-
-    @Test func aPasswordFieldThatIsNotListedGetsAWarning() async {
-        let state = screen([], complete: false), rig = Rig(state, answer: false)
-        #expect(await rig.gate().perform(.type("a"), seen: state, modelSaysRisky: false) == .refused("You said no"))
-        #expect(rig.questions.first?.contains("Choose Cancel if it is a password field.") == true)
     }
 
     @Test func screenNamesCannotAddLinesToTheApproval() async {

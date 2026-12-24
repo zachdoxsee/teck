@@ -4,6 +4,10 @@ import Foundation
 public enum Verdict: Equatable, Sendable { case allow, ask(reason: String), refuse(reason: String) }
 
 /// Decides, before each action, whether it may run, needs Allow, or must never run.
+///
+/// It asks only when it can see that a step may send, post, buy, delete,
+/// overwrite, run a command, or change security or privacy settings. What it
+/// cannot see is no reason to ask, except where a rule below says so.
 /// Recognises English labels only.
 ///
 /// Reasons show the names of controls cleaned, but the app's name as it is given.
@@ -12,189 +16,199 @@ public struct RiskPolicy: Sendable {
 
     /// - Parameters:
     ///   - target: the control acted on. For a coordinate click, the control under the point, or nil.
+    ///   - state: for keyboard input, its risky buttons count as ones that Return may press.
     ///   - modelSaysRisky: can only make the verdict stricter.
     public func judge(_ action: MacAction, target: Control?, state: ScreenState, modelSaysRisky: Bool) -> Verdict {
-        // What the action touches: the caller's target, the same control as last seen on
-        // screen and, for keyboard input, whatever has the focus.
+        // The caller's target and the same control as last seen on screen.
         var touched = target.map { [$0] } ?? []
-        // What it may touch as well. These only ever make the verdict stricter.
-        var nearby: [Control] = []
-        var keys: Set<String> = []
-        var typed = ""
+        let focused = state.controls.filter(\.focused)
+        let reason: String?
         switch action {
         case .press(let ref):
             touched += state.controls.filter { $0.ref == ref }
-            nearby = Self.inAndAround(touched, in: state)
-        case .setText(let ref, _):
-            touched += state.controls.filter { $0.ref == ref || $0.focused }
-        case .type(let text):
-            touched += state.controls.filter(\.focused)
-            nearby = Self.inAndAround(Self.pressable(touched), in: state)
-            typed = text
-        case .key(let names):
-            touched += state.controls.filter(\.focused)
-            nearby = Self.inAndAround(Self.pressable(touched), in: state)
-            keys = Set(Self.normalise(names))
+            reason = Self.pointerReason(touched, in: state)
         case .click(let given):
             guard let point = Self.landingPoint(given) else {
                 return .refuse(reason: "That point is not on any display.")
             }
-            // A click lands on everything stacked under the point, such as an icon and the
-            // button around it, so all of them count.
-            touched += state.controls.filter { $0.enabled && $0.bounds?.contains(point) == true }
-            touched.removeAll(where: Self.isContainer)
-            nearby = state.controls.filter {
-                $0.enabled && !Self.isContainer($0) && $0.bounds.map { Self.isAtEdge(point, of: $0) } == true
-            }
+            // A click lands on everything stacked under the point, such as an icon and
+            // the button around it, so all of them count.
+            touched += state.controls.filter { $0.enabled && Self.isHit($0, at: point) }
+            reason = Self.pointerReason(touched, in: state)
+        case .setText(let ref, let text):
+            touched += state.controls.filter { $0.ref == ref }
+            reason = Self.keyboardReason(
+                keys: [], names: [], presses: Self.presses(text).intersection(["return"]), focused: touched, in: state
+            )
+            touched += focused
+        case .type(let text):
+            touched += focused
+            reason = Self.keyboardReason(keys: [], names: [], presses: Self.presses(text), focused: touched, in: state)
+        case .key(let names):
+            touched += focused
+            let keys = Set(Self.normalise(names))
+            reason = Self.keyboardReason(keys: keys, names: names, presses: Self.presses(keys), focused: touched, in: state)
         case .scroll:
-            break
+            reason = nil
         }
 
-        if Self.entersText(action, keys: keys), let field = touched.first(where: \.protected) {
+        if Self.entersText(action), let field = touched.first(where: \.protected) {
             let what = Self.isBlank(field.name) ? "This" : Self.shown(field)
             let place = "\(what) in \(state.appName)"
             return .refuse(reason: "\(place) is a password field. Tecc never types into password fields.")
         }
-
-        var reasons: [String] = []
-        if let reason = askReason(action, touched: touched, nearby: nearby, keys: keys, typed: typed, state: state) {
-            reasons.append(reason)
-            if let name = Self.controlReturn(in: keys) { reasons.append("\(name) acts as Return.") }
-        } else if modelSaysRisky {
-            let name = touched.first { !Self.isBlank($0.name) }.map { " on \(Self.shown($0))" } ?? ""
-            reasons.append("The assistant says this step\(name) in \(state.appName) may be risky.")
-        }
-        // The missing one may be a password field.
-        if case .setText = action {} else if Self.entersText(action, keys: keys.subtracting(Self.navigationKeys)),
-           Self.isFocusMissing(state) {
-            reasons.append("""
-                Tecc cannot see which field is selected in \(state.appName). Choose Cancel if it is a password field.
-                """)
-        }
-        return reasons.isEmpty ? .allow : .ask(reason: reasons.joined(separator: " "))
+        if let reason { return .ask(reason: reason) }
+        guard modelSaysRisky else { return .allow }
+        let name = touched.first { !Self.isBlank($0.name) }.map { " on \(Self.shown($0))" } ?? ""
+        return .ask(reason: "The assistant says this step\(name) in \(state.appName) may be risky.")
     }
 
-    private func askReason(
-        _ action: MacAction, touched: [Control], nearby: [Control], keys: Set<String>, typed: String, state: ScreenState
-    ) -> String? {
-        let app = state.appName
-        let bundle = state.bundleID
-        let risky = (touched + nearby).first { Self.hasRiskyName($0) }
-
-        switch action {
-        case .press, .click:
-            if let risky { return "This presses \(Self.shown(risky)) in \(app)." }
-            if bundle == Self.systemSettings { return "This changes something in \(app)." }
-            if Self.isTerminal(bundle), let paste = (touched + nearby).first(where: Self.isPaste) {
-                return "\(Self.shown(paste)) in \(app) pastes text, which can run a command."
-            }
-            // The name of an area says nothing about what is clicked inside it.
-            let parts = touched.filter { !Self.isDerivedContainer($0) }
-            var isUnnamed = parts.allSatisfy { Self.isBlank($0.name) }
-            if case .click = action, nearby.contains(where: { $0.role == "button" && Self.isBlank($0.name) }) {
-                isUnnamed = true
-            }
-            if isUnnamed, Self.unnamedClicksCanSend(state) {
-                return "This clicks something without a name in \(app), which could send or buy something."
-            }
-            // Any button on a payment page may buy, whatever it is called.
-            if Self.isShopping(state), parts.isEmpty || (parts + nearby).contains(where: { $0.role == "button" }) {
-                let name = parts.first { !Self.isBlank($0.name) }.map(Self.shown) ?? "something"
-                return "This presses \(name) on a payment page in \(app), which could buy something."
-            }
-            if isUnnamed, !state.isComplete {
-                return "This clicks something without a name in \(app), where not every control could be read."
-            }
-        case .setText(let ref, let text):
-            if bundle == Self.systemSettings { return "This changes something in \(app)." }
-            if text.unicodeScalars.contains(where: Self.isLineBreak) {
-                let effect = Self.effectOfReturn(in: touched.filter { $0.ref == ref }, text: text, state: state)
-                if let button = Self.defaultButton(in: state, effect: effect) {
-                    return "A new line in \(app) can press the \(Self.shown(button)) button."
-                }
-                if effect == .unknown || (effect == .entersField && !state.isComplete) {
-                    return "This enters a new line in \(app), which can send, buy or run something."
-                }
-            }
-        case .type, .key:
-            // A typed line break or space does the same as pressing that key.
-            var pressed = keys
-            // By code point: Swift takes a space and a mark after it for one character.
-            let text = typed, typed = typed.unicodeScalars
-            if typed.contains(where: Self.isLineBreak) || Self.controlReturn(in: keys) != nil { pressed.insert("return") }
-            if typed.contains(" ") { pressed.insert("space") }
-
-            if let chord = Self.chords.first(where: {
-                pressed.isSuperset(of: $0.keys) && $0.isUsed(bundle)
-            }) {
-                return "\(chord.name) in \(app) \(chord.effect)"
-            }
-            // Tab can move to another button before Space or Return presses it, so the
-            // control selected now says nothing about what gets pressed.
-            if typed.drop(while: { $0 != "\t" }).contains(where: { $0 == " " || Self.isLineBreak($0) })
-                || (pressed.contains("tab") && !pressed.isDisjoint(with: ["return", "space"])) {
-                return "This presses Tab and then Space or Return in \(app), which can press a different button."
-            }
-            let focused = state.controls.filter(\.focused)
-            let isFocusMissing = Self.isFocusMissing(state)
-            // In a text field, Space only types a space. Not in a "combobox", which
-            // can be a pop-up menu that Space opens.
-            if !isFocusMissing, !touched.isEmpty, touched.allSatisfy({ ["textbox", "textarea"].contains($0.role) }) {
-                pressed.remove("space")
-            }
-            if pressed.isDisjoint(with: ["return", "space"]) { break }
-            if let risky = touched.first(where: Self.hasRiskyName) {
-                return "This presses a key while \(Self.shown(risky)) is selected in \(app), which can press it."
-            }
-            if let risky {
-                return """
-                    This presses a key while something without a name is selected in \(app), \
-                    which can press \(Self.shown(risky)).
-                    """
-            }
-            if bundle == Self.systemSettings { return "This can change something in \(app)." }
-            // Any button on a payment page may buy, whatever it is called.
-            if Self.isShopping(state), (touched + nearby).contains(where: { $0.role == "button" }) {
-                return "This presses the selected button on a payment page in \(app), which could buy something."
-            }
-            // With any other key, Return can mean something else.
-            let effect: ReturnEffect? = if !pressed.contains("return") { nil }
-                else if !keys.isSubset(of: ["return"]) { .unknown }
-                else { Self.effectOfReturn(in: focused.filter { !Self.isContainer($0) }, text: text, state: state) }
-            let general = "Return in \(app) can send, buy or run something."
-            if let effect {
-                if Self.returnCanAct(state) { return general }
-                if let button = Self.defaultButton(in: state, effect: effect) {
-                    return "Return in \(app) can press the \(Self.shown(button)) button."
-                }
-            }
-            // As when something without a name is pressed directly.
-            // An area counts only when nothing inside it is selected too.
-            let targets = Self.pressable(touched).filter { $0.role != "textbox" }
-            let parts = targets.filter { !Self.isContainer($0) && !Self.isDerivedContainer($0) }
-            let isUnnamed = parts.isEmpty
-                ? targets.contains { Self.isDerivedContainer($0) || Self.isBlank($0.name) }
-                : parts.contains { Self.isBlank($0.name) }
-            if isUnnamed {
-                let what = "This presses a key while something without a name is selected in \(app)"
-                if Self.unnamedClicksCanSend(state) { return "\(what), which could send or buy something." }
-                if !state.isComplete { return "\(what), where not every control could be read." }
-            }
-            if isFocusMissing {
-                return "This presses Return or Space in \(app), where Tecc cannot see what is selected."
-            }
-            if !state.isComplete, let effect, effect != .addsLine {
-                return "This presses Return in \(app), where not every control could be read."
-            }
-            if effect == .unknown { return general }
-        case .scroll:
-            break
+    /// Judges letting go of something that was dragged onto `target`, the
+    /// control under that point.
+    public func judgeDrop(onto target: Control?, state: ScreenState) -> Verdict {
+        let name = target.map { Self.words($0.name) } ?? []
+        // The Trash in the Dock, or its window.
+        if [["trash"], ["bin"]].contains(name)
+            || (state.bundleID == Self.finder && Self.words(state.windowTitle) == ["trash"]) {
+            return .ask(reason: "This drops something on the Trash, which deletes it.")
         }
-        if case .key(let names) = action, Self.isTerminal(bundle), keys.contains("ctrl"),
-           !Self.harmlessWithControl.contains(where: { keys == ["ctrl", $0] }) {
-            return "\(Self.shown(names)) in \(app) can run a command."
+        // Such as an app that is dropped on the list of those with full disk access.
+        return Self.isSecurityPane(state) ? .ask(reason: Self.changesSecurity(state)) : .allow
+    }
+
+    // MARK: - Clicks
+
+    private static func pointerReason(_ touched: [Control], in state: ScreenState) -> String? {
+        let app = state.appName
+        if let reason = pressReason(touched, in: state) { return reason }
+        let buttons = touched.filter(isButton)
+        if permissionDialogs.contains(state.bundleID) {
+            // With nothing listed under the point, it may be the button that allows.
+            let isHarmless = buttons.isEmpty
+                ? !touched.allSatisfy(isContainer) : buttons.allSatisfy { refusals.contains(words($0.name)) }
+            return isHarmless ? nil : allowsAccess(state)
+        }
+        if isSecurityPane(state), touched.contains(where: changesSetting) { return changesSecurity(state) }
+        if state.bundleID == scriptEditor, let run = buttons.first(where: { words($0.name) == ["run"] }) {
+            return "\(shown(run)) in \(app) runs the script."
+        }
+        if let paste = buttons.first(where: { words(visible($0.name)).contains("paste") }),
+           takesCommands(state.controls.filter(\.focused), in: state) {
+            return "\(shown(paste)) in \(app) pastes text, which can run a command."
         }
         return nil
+    }
+
+    /// For a click on these controls, or Space or Return while they are selected.
+    private static func pressReason(_ touched: [Control], in state: ScreenState) -> String? {
+        let parts = pressedParts(touched, in: state)
+        if let risky = parts.first(where: { hasRiskyName($0, among: parts) }) {
+            return "This presses \(shown(risky)) in \(state.appName)."
+        }
+        let isUnnamed = parts.contains { button in
+            button.role == "button" && isBlank(button.name)
+                && !parts.contains { !isBlank($0.name) && isInside($0, button) }
+        }
+        guard isUnnamed, messaging.contains(state.bundleID) || isPayment(state) else { return nil }
+        return "This presses a button without a name in \(state.appName), which could send or buy something."
+    }
+
+    /// What says what a press does: the controls it lands on, the button around
+    /// them and, for a button without a name, what is inside it.
+    private static func pressedParts(_ touched: [Control], in state: ScreenState) -> [Control] {
+        let related = touched.flatMap { control in
+            state.controls.filter { other in
+                guard other.enabled else { return false }
+                if isButton(control) { return isBlank(control.name) && isInside(other, control) }
+                return !isField(control) && !isContainer(control) && isLinkOrButton(other) && isInside(control, other)
+            }
+        }
+        let all = (touched + related).filter { !isContainer($0) }
+        let buttons = all.filter(isLinkOrButton), fields = all.filter(isField)
+        // A row says nothing about a press on a button in it, nor does the text in a field.
+        return all.filter { control in
+            if isLinkOrButton(control) || control.bounds == nil { return true }
+            if fields.contains(where: { isInside(control, $0) }) { return false }
+            return buttons.isEmpty || buttons.contains { isInside(control, $0) }
+        }
+    }
+
+    // MARK: - Keys and typing
+
+    /// - Parameters:
+    ///   - keys: the normalised keys, empty for a text. `names` are the same as given.
+    ///   - presses: whether that presses Return or Space.
+    private static func keyboardReason(
+        keys: Set<String>, names: [String], presses: Set<String>, focused: [Control], in state: ScreenState
+    ) -> String? {
+        let app = state.appName, bundle = state.bundleID
+        if let chord = chords.first(where: { keys.isSuperset(of: $0.keys) && $0.isUsed(bundle) }) {
+            return "\(chord.name) in \(app) \(chord.effect)"
+        }
+        if deletingApps.contains(bundle), !keys.isDisjoint(with: ["delete", "forward_delete"]),
+           !focused.contains(where: isField) {
+            return "Delete in \(app) can delete what is selected."
+        }
+        // Without areas such as the page, which can be listed as focused with a field in it.
+        let selected = focused.filter { !isContainer($0) }
+        if takesCommands(selected, in: state) {
+            if keys.isSuperset(of: ["cmd", "v"]) || keys.isSuperset(of: ["shift", "insert"]) {
+                return "\(shown(names)) in \(app) pastes text, which can run a command."
+            }
+            if keys.contains("ctrl"), !harmlessWithControl.contains(where: { keys == ["ctrl", $0] }) {
+                return "\(shown(names)) in \(app) can run a command."
+            }
+            if presses.contains("return") { return "Return in \(app) can run a command." }
+        }
+
+        if presses.isEmpty { return nil }
+        if let reason = pressReason(selected, in: state) { return reason }
+        // In a text field, Space only types a space. Not in a "combobox", which
+        // can be a pop-up menu that Space opens.
+        let onlyTypes = !presses.contains("return") && !selected.isEmpty
+            && selected.allSatisfy { ["textbox", "textarea"].contains($0.role) }
+        if onlyTypes { return nil }
+        if permissionDialogs.contains(bundle) { return allowsAccess(state) }
+        let isSearching = !selected.isEmpty && selected.allSatisfy(isSearch)
+        if isSecurityPane(state), !isSearching { return changesSecurity(state) }
+        guard presses.contains("return") else { return nil }
+
+        let key = controlReturn(in: keys).map { "\($0), which acts as Return," } ?? "Return"
+        if let button = defaultButton(in: state, selected: selected) {
+            return "\(key) in \(app) can press the \(shown(button)) button."
+        }
+        if isSearching { return nil }
+        if isPayment(state) { return "\(key) on a payment page in \(app) can buy something." }
+        let isMailText = mailApps.contains(bundle) && focused.contains { mailText.contains($0.role) }
+            && focused.allSatisfy { mailText.contains($0.role) || isContainer($0) }
+        let canSend = (messaging.contains(bundle) && !isMailText)
+            || selected.contains(where: isMessageField)
+            || (selected.allSatisfy { isBlank($0.name) } && !matches(in: state.windowTitle, of: messagingSites).isEmpty)
+        return canSend ? "\(key) in \(app) can send a message." : nil
+    }
+
+    /// Return and Space, when these keys press them.
+    private static func presses(_ keys: Set<String>) -> Set<String> {
+        if keys.contains("return") || controlReturn(in: keys) != nil { return ["return"] }
+        // With Command or Control it is a shortcut, such as the one for Spotlight.
+        return keys.contains("space") && keys.isDisjoint(with: ["cmd", "ctrl"]) ? ["space"] : []
+    }
+
+    /// A typed line break or space does the same as pressing that key.
+    private static func presses(_ text: String) -> Set<String> {
+        // By code point: Swift takes a space and a mark after it for one character.
+        var keys: Set<String> = []
+        if text.unicodeScalars.contains(where: { Character($0).isNewline }) { keys.insert("return") }
+        if text.unicodeScalars.contains(" ") { keys.insert("space") }
+        return keys
+    }
+
+    /// The risky button that Return may press although it is not selected. In a
+    /// text area it only does so in a question over it.
+    private static func defaultButton(in state: ScreenState, selected: [Control]) -> Control? {
+        if !selected.isEmpty, selected.allSatisfy({ $0.role == "textarea" }),
+           !state.controls.contains(where: { ["sheet", "dialog"].contains($0.role) }) { return nil }
+        return state.controls.first { $0.enabled && $0.role == "button" && hasRiskyName($0, among: []) }
     }
 
     // MARK: - Points
@@ -207,39 +221,31 @@ public struct RiskPolicy: Sendable {
         return CGPoint(x: point.x.rounded(.toNearestOrAwayFromZero), y: point.y.rounded(.toNearestOrAwayFromZero))
     }
 
-    /// Whether a click at a whole point just outside the bounds may still hit
-    /// the control: on the far edges, or where the app rounds the bounds itself.
-    private static func isAtEdge(_ point: CGPoint, of bounds: CGRect) -> Bool {
-        let outer = bounds.integral
-        return !bounds.contains(point) && outer.minX <= point.x && point.x <= outer.maxX
-            && outer.minY <= point.y && point.y <= outer.maxY
+    /// Whether a click at a whole point may hit the control: also on the far
+    /// edges, and where the app rounds the bounds itself.
+    private static func isHit(_ control: Control, at point: CGPoint) -> Bool {
+        guard let outer = control.bounds?.integral else { return false }
+        return outer.minX <= point.x && point.x <= outer.maxX && outer.minY <= point.y && point.y <= outer.maxY
+    }
+
+    private static func isInside(_ inner: Control, _ outer: Control) -> Bool {
+        guard let inner = inner.bounds?.integral, let outer = outer.bounds?.integral else { return false }
+        return outer.contains(inner)
     }
 
     // MARK: - Controls
 
-    /// For those without a name of their own: the enabled controls that are
-    /// drawn in them, or that they are drawn in.
-    private static func inAndAround(_ controls: [Control], in state: ScreenState) -> [Control] {
-        controls.filter { isBlank($0.name) }.compactMap(\.bounds?.integral).flatMap { bounds in
-            state.controls.filter { other in
-                guard other.enabled, !isContainer(other), let around = other.bounds?.integral else { return false }
-                return around.contains(bounds) || bounds.contains(around)
-            }
-        }
+    private static func isButton(_ control: Control) -> Bool {
+        ["button", "menu_item", "menu_button", "checkbox", "switch"].contains(control.role)
     }
 
-    /// The focused controls that a space or new line can press. In a multi-line
-    /// text area these are only text, also when the area around it is listed as
-    /// focused too.
-    private static func pressable(_ focused: [Control]) -> [Control] {
-        let hasTextField = focused.contains { ["textbox", "textarea"].contains($0.role) }
-        return focused.filter { $0.role != "textarea" && !(hasTextField && isContainer($0)) }
+    /// Also an area that can be pressed, as web pages make them.
+    private static func isLinkOrButton(_ control: Control) -> Bool {
+        isButton(control) || control.role == "link" || (containerRoles.contains(control.role) && !isContainer(control))
     }
 
-    /// No control is listed as having the focus. One may have it all the same:
-    /// some apps do not say so, also when every control could be read.
-    private static func isFocusMissing(_ state: ScreenState) -> Bool {
-        !state.controls.contains(where: \.focused)
+    private static func isField(_ control: Control) -> Bool {
+        ["textbox", "textarea", "combobox"].contains(control.role)
     }
 
     private static let containerRoles: Set<String> = [
@@ -252,129 +258,139 @@ public struct RiskPolicy: Sendable {
         containerRoles.contains(control.role) && !control.actions.contains("press")
     }
 
-    /// Areas for which the controller has no role of its own, so that it derives
-    /// one from the system's. Their names do not make a click a named one, but
-    /// unlike those above a risky name still counts.
-    private static let derivedContainerRoles: Set<String> = [
-        "layout_area", "layout_item", "radio_group", "drawer", "browser", "grid", "matte", "ruler", "unknown",
-    ]
-
-    static func isDerivedContainer(_ control: Control) -> Bool {
-        derivedContainerRoles.contains(control.role) && !control.actions.contains("press")
-    }
-
     // MARK: - Apps and windows
 
+    private static let finder = "com.apple.finder"
+    private static let scriptEditor = "com.apple.ScriptEditor2"
     private static let mailApps: Set<String> = ["com.apple.mail", "com.microsoft.Outlook"]
-    private static let systemSettings = "com.apple.systempreferences"
-    /// Also editors that have a terminal in their window, because nothing tells
-    /// it apart from the text for certain.
+    /// The roles of the text of a mail. Return only adds a line there.
+    private static let mailText: Set<String> = ["textarea", "web_area"]
+    private static let messaging = mailApps.union([
+        "com.apple.MobileSMS",  // Messages
+        "com.tinyspeck.slackmacgap",
+        "com.hnc.Discord", "com.hnc.DiscordPTB", "com.hnc.DiscordCanary",
+        "net.whatsapp.WhatsApp", "desktop.WhatsApp",
+        "ru.keepcoder.Telegram", "org.telegram.desktop", "com.tdesktop.Telegram",
+        "com.microsoft.teams2", "com.microsoft.teams",
+        "org.whispersystems.signal-desktop",
+        "com.facebook.archon",  // Messenger
+        "com.tencent.xinWeChat", "jp.naver.line.mac", "com.viber.osx",
+    ])
+    /// Where Delete removes a message, note, photo, event or person that is selected.
+    private static let deletingApps = mailApps.union([
+        "com.apple.Notes", "com.apple.Photos", "com.apple.iCal", "com.apple.reminders", "com.apple.MobileSMS",
+        "com.apple.AddressBook",
+    ])
+
+    private static let messagingSites = [
+        "whatsapp", "messenger", "telegram", "discord", "slack", "microsoft teams", "google chat", "messages", "messaging",
+    ].map { words($0) }
+
+    private static let paymentTitles = ["checkout", "check out", "payment", "payments"].map { words($0) }
+
+    private static func isPayment(_ state: ScreenState) -> Bool {
+        !matches(in: state.windowTitle, of: paymentTitles).isEmpty
+    }
+
+    // MARK: - Commands
+
     private static let terminals: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
         "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "net.kovidgoyal.kitty",
+    ]
+    private static let terminalPrefixes = ["dev.warp.Warp", "net.kovidgoyal.kitty-"]
+    /// Editors that have a terminal in their window.
+    private static let editors: Set<String> = [
         "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.visualstudio.code.oss",
         "com.vscodium", "com.exafunction.windsurf",
         "com.todesktop.230313mzl4w4u92",  // Cursor
         "com.google.android.studio",
     ]
-    /// Makers of nothing else: the JetBrains editors, and all versions of Zed and Warp.
-    private static let terminalPrefixes = ["com.jetbrains.", "dev.zed.Zed", "dev.warp.Warp", "net.kovidgoyal.kitty-"]
+    private static let editorPrefixes = ["com.jetbrains.", "dev.zed.Zed"]
+    private static let terminalWords = ["terminal", "console", "shell", "zsh", "bash"].map { words($0) }
 
-    private static func isTerminal(_ bundle: String) -> Bool {
-        terminals.contains(bundle) || terminalPrefixes.contains(where: bundle.hasPrefix)
+    /// Whether what is typed goes to a command line. In an editor, a selected
+    /// control without a name may be its terminal too.
+    private static func takesCommands(_ selected: [Control], in state: ScreenState) -> Bool {
+        let bundle = state.bundleID
+        if terminals.contains(bundle) || terminalPrefixes.contains(where: bundle.hasPrefix) { return true }
+        guard editors.contains(bundle) || editorPrefixes.contains(where: bundle.hasPrefix) else { return false }
+        return selected.allSatisfy { isBlank($0.name) }
+            || selected.contains { !matches(in: $0.name, of: terminalWords).isEmpty }
     }
 
-    /// Apps in whose text areas Return only adds a line.
-    private static let documentApps: Set<String> = [
-        "com.apple.Notes", "com.apple.TextEdit", "com.apple.Pages", "com.apple.iWork.Pages",
+    // MARK: - Security and privacy
+
+    /// What asks for access, or for a password to allow a change.
+    private static let permissionDialogs: Set<String> = [
+        "com.apple.UserNotificationCenter", "com.apple.coreservices.uiagent", "com.apple.SecurityAgent",
     ]
-    private static let finder = "com.apple.finder"
-    private static let messaging = mailApps.union([
-        "com.apple.MobileSMS",  // Messages
-        "com.tinyspeck.slackmacgap",
-        "com.hnc.Discord",
-        "net.whatsapp.WhatsApp", "desktop.WhatsApp",
-        "ru.keepcoder.Telegram", "org.telegram.desktop", "com.tdesktop.Telegram",
-        "com.microsoft.teams2", "com.microsoft.teams",
-    ])
+    private static let refusals = ["Cancel", "Deny", "Don't Allow"].map { words($0) }
 
-    private static let shoppingTitles = ["checkout", "check out", "cart", "payment", "payments"].map { words($0) }
+    private static let securityPanes = [
+        "Privacy & Security", "Security & Privacy", "Camera", "Microphone", "Screen & System Audio Recording",
+        "Screen Recording", "Full Disk Access", "Accessibility", "Automation", "Input Monitoring", "Files & Folders",
+        "Location Services", "Contacts", "Calendars", "Reminders", "Photos", "Speech Recognition", "Local Network",
+        "App Management", "Developer Tools", "Lockdown Mode", "Sharing", "Remote Login", "Remote Management",
+        "Users & Groups", "Touch ID & Password", "Touch ID & Passcode", "Login Password", "Passwords", "Lock Screen",
+        "Login Items & Extensions", "Login Items", "Extensions", "Firewall", "FileVault", "VPN", "Device Management",
+        "Profiles", "Wallet",
+    ].map { words($0) }
+    /// Buttons that change nothing. One with the name of a pane opens it.
+    private static let panelButtons = ["Back", "Forward", "Cancel", "Help"].map { words($0) }
 
-    private static func isShopping(_ state: ScreenState) -> Bool {
-        !matches(in: state.windowTitle, of: shoppingTitles).isEmpty
+    private static func isSecurityPane(_ state: ScreenState) -> Bool {
+        state.bundleID == "com.apple.systempreferences" && !matches(in: state.windowTitle, of: securityPanes).isEmpty
     }
 
-    private static func unnamedClicksCanSend(_ state: ScreenState) -> Bool {
-        messaging.contains(state.bundleID) || isShopping(state)
+    private static func changesSetting(_ control: Control) -> Bool {
+        if control.role == "button" { return !(panelButtons + securityPanes).contains(words(control.name)) }
+        return isButton(control) || ["combobox", "radio_button"].contains(control.role)
     }
 
-    private static func returnCanAct(_ state: ScreenState) -> Bool {
-        unnamedClicksCanSend(state) || isTerminal(state.bundleID)
+    private static func changesSecurity(_ state: ScreenState) -> String {
+        "This can change a security or privacy setting in \(state.appName)."
     }
 
-    // MARK: - Return
-
-    private enum ReturnEffect {
-        /// It only adds a line to a document.
-        case addsLine
-        /// It starts a search, opens an address or ends the renaming of a file.
-        case entersField
-        /// It may send, buy or run something.
-        case unknown
+    private static func allowsAccess(_ state: ScreenState) -> String {
+        "This answers a question of macOS in \(state.appName), which can allow access or a change."
     }
 
-    /// What Return does in these fields, on its own or at the line breaks of a text.
-    private static func effectOfReturn(in fields: [Control], text: String, state: ScreenState) -> ReturnEffect {
-        guard !fields.isEmpty, !fields.contains(where: \.protected), !returnCanAct(state) else { return .unknown }
-        if documentApps.contains(state.bundleID), fields.allSatisfy({ $0.role == "textarea" }) { return .addsLine }
-        // What follows a line break goes wherever the focus is by then.
-        guard !text.replacing("\r\n", with: "\n").unicodeScalars.dropLast().contains(where: isLineBreak) else { return .unknown }
-        let isField = fields.allSatisfy { field in
-            (field.role == "textbox" && state.bundleID == finder)
-                || (["textbox", "combobox"].contains(field.role) && isSearch(field.name))
-        }
-        return isField ? .entersField : .unknown
+    // MARK: - Fields
+
+    private static let messageWords = ["message", "imessage", "reply", "comment", "chat", "dm"].map { words($0) }
+
+    /// A search or address field, but not one that also sends what is typed.
+    private static func isSearch(_ field: Control) -> Bool {
+        guard isField(field), !field.protected, matches(in: field.name, of: riskyNames).isEmpty else { return false }
+        let name = words(visible(field.name))
+        return name.first == "search"
+            || (name.contains("search") && matches(in: field.name, of: messageWords).isEmpty)
     }
 
-    /// The risky button that Return may press as the default one, even when it
-    /// is not selected. In a document it only does so in a question over it.
-    private static func defaultButton(in state: ScreenState, effect: ReturnEffect) -> Control? {
-        if effect == .addsLine, !state.controls.contains(where: { ["sheet", "dialog"].contains($0.role) }) { return nil }
-        return state.controls.first { $0.enabled && $0.role == "button" && hasRiskyName($0) }
+    /// A field whose text Return may send. The body of a mail on a web page is
+    /// called "Message Body", and Return only adds a line there.
+    private static func isMessageField(_ field: Control) -> Bool {
+        isField(field) && !matches(in: field.name, of: messageWords).isEmpty && !words(field.name).contains("body")
     }
-
-    /// The names that browsers give their address fields.
-    private static let addressFields: Set = [
-        "smart search field", "address and search bar", "search with google or enter address", "search or enter address",
-        "search or enter website name", "search google or type a url",
-    ]
-    /// The only words that may stand beside "search". With any other, such as
-    /// "commands" or "chat", the field may run or send what is typed.
-    private static let searchWords: Set<Substring> = [
-        "search", "the", "this", "for", "in", "on", "web", "internet", "site", "website", "page",
-        "box", "bar", "field", "google", "bing", "duckduckgo", "wikipedia",
-    ]
-
-    /// Whether this is clearly the name of a search or address field.
-    private static func isSearch(_ name: String) -> Bool {
-        let name = name.trimmingCharacters(in: CharacterSet(charactersIn: " .…:")).lowercased()
-        if addressFields.contains(name) { return true }
-        guard name.unicodeScalars.allSatisfy({ $0 == " " || $0.properties.isAlphabetic || $0.properties.numericType != nil }),
-              matches(in: name, of: riskyNames).isEmpty else { return false }
-        let words = words(name)
-        return words.contains("search") && searchWords.isSuperset(of: words)
-    }
-
-    private static func isPaste(_ control: Control) -> Bool { words(visible(control.name)).contains("paste") }
 
     // MARK: - Names
 
     private static let riskyNames = [
-        "send", "post", "publish", "buy", "buy now", "purchase", "place order", "order now", "complete order",
-        "checkout", "check out", "pay", "transfer", "submit", "confirm", "delete", "remove", "erase",
-        "empty trash", "move to trash", "replace", "overwrite",
-        "place your order", "subscribe", "book now", "donate",
+        "send", "post", "publish", "buy", "buy now", "purchase", "place order", "place your order", "order now",
+        "complete order", "pay", "transfer", "submit", "confirm", "delete", "remove", "erase", "empty trash",
+        "move to trash", "replace", "overwrite", "subscribe", "book now", "donate",
     ].map { words($0) }
+
+    /// Whether the name says that a press does something risky. The longer the
+    /// name of anything but a button, the more likely it is only a title.
+    private static func hasRiskyName(_ control: Control, among parts: [Control]) -> Bool {
+        guard !isField(control), !matches(in: control.name, of: riskyNames).isEmpty else { return false }
+        let around = [control] + parts.filter { isLinkOrButton($0) && isInside(control, $0) }
+        if around.contains(where: isButton) { return true }
+        let mostWords = around.contains(where: isLinkOrButton) ? 3 : 2
+        return visible(control.name).split(whereSeparator: \.isWhitespace).count <= mostWords
+    }
 
     private static func words(_ text: String) -> [Substring] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }
@@ -399,8 +415,6 @@ public struct RiskPolicy: Sendable {
         guard !hidden.isEmpty else { return name }
         return "\(name) (its full name contains \(hidden.map { "“\($0.joined(separator: " "))”" }.joined(separator: ", ")))"
     }
-
-    private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool { Character(scalar).isNewline }
 
     /// The phrases that appear as consecutive whole words of the text. Each
     /// hidden character may be nothing or a break between words. The text is
@@ -435,10 +449,6 @@ public struct RiskPolicy: Sendable {
         }
     }
 
-    private static func hasRiskyName(_ control: Control) -> Bool {
-        !matches(in: control.name, of: riskyNames).isEmpty
-    }
-
     /// True when there is nothing to read: empty, spaces, invisible characters or an icon glyph.
     static func isBlank(_ name: String) -> Bool {
         words(visible(name)).isEmpty
@@ -455,8 +465,7 @@ public struct RiskPolicy: Sendable {
         (["cmd", "shift", "q"], { _ in true }, "Command-Shift-Q", "logs you out."),
         (["cmd", "shift", "d"], { mailApps.contains($0) }, "Command-Shift-D", "sends the message."),
         (["cmd", "delete"], { $0 == finder }, "Command-Delete", "removes the selected files."),
-        (["cmd", "v"], isTerminal, "Command-V", "pastes text, which can run a command."),
-        (["shift", "insert"], isTerminal, "Shift-Insert", "pastes text, which can run a command."),
+        (["cmd", "r"], { $0 == scriptEditor }, "Command-R", "runs the script."),
     ]
 
     private static let keyAliases = [
@@ -467,10 +476,6 @@ public struct RiskPolicy: Sendable {
         "cmd_l": "cmd", "cmd_r": "cmd", "command_l": "cmd", "command_r": "cmd",
         "rightcontrol": "ctrl", "rightshift": "shift", "alt": "option", "rightoption": "option", "fn": "function",
     ]
-
-    /// Keys of the controller that enter no text either. They need no question
-    /// when the selected field is unknown, but stay refused in a password field.
-    private static let navigationKeys = Set(["pageup", "pagedown", "insert", "help"] + (1...20).map { "f\($0)" })
 
     /// The only keys allowed on their own in a password field. Any other may type a character.
     private static let textlessKeys: Set<String> = [
@@ -537,21 +542,15 @@ public struct RiskPolicy: Sendable {
         return keyAliases[name] ?? name
     }
 
-    static func entersText(_ action: MacAction) -> Bool {
-        if case .key(let names) = action { entersText(action, keys: Set(normalise(names))) } else { entersText(action, keys: []) }
-    }
-
     /// Whether the action would put text into a field.
-    private static func entersText(_ action: MacAction, keys: Set<String>) -> Bool {
+    static func entersText(_ action: MacAction) -> Bool {
         switch action {
-        case .type, .setText: true
-        case .key:
-            if keys.isDisjoint(with: ["cmd", "ctrl"]) {
-                !keys.isSubset(of: textlessKeys)
-            } else {
-                keys.contains("v")  // paste
-            }
-        case .press, .click, .scroll: false
+        case .type, .setText: return true
+        case .key(let names):
+            let keys = Set(normalise(names))
+            // With Command or Control, only pasting does.
+            return keys.isDisjoint(with: ["cmd", "ctrl"]) ? !keys.isSubset(of: textlessKeys) : keys.contains("v")
+        case .press, .click, .scroll: return false
         }
     }
 }
