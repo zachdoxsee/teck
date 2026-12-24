@@ -35,8 +35,6 @@ public enum ApprovalClick {
 /// Asks the user, one question at a time.
 @MainActor
 public final class ApprovalFlow {
-    static let longestRest: TimeInterval = 5
-
     private let card: any ApprovalCard
     private let latch: StopLatch
     private let takeover: Takeover
@@ -61,27 +59,29 @@ public final class ApprovalFlow {
         self.sleep = sleep
     }
 
-    /// True only for Allow. False on Cancel, a stop, the end of the task, while
-    /// the user has the Mac, and when the card cannot be shown or the mouse
-    /// does not come to rest.
+    /// True only for Allow.
+    public func approve(_ summary: String) async -> Bool { await ask(summary) == .allowed }
+
+    /// `.missing` after a stop, the end of the task, while the user has the
+    /// Mac, and when the card cannot be shown.
     ///
     /// Until this returns, moving the mouse is not taking over. It returns
-    /// an answer only once the mouse has been still for a moment, and from then
-    /// on movement counts again.
-    public func approve(_ summary: String) async -> Bool {
+    /// an answer only once the mouse has been still for a moment, however long
+    /// that takes, and from then on movement counts again.
+    public func ask(_ summary: String) async -> ApprovalAnswer {
         let stops = latch.stopCount
         func mayGoOn() -> Bool { !latch.isStopped && latch.stopCount == stops && !Task.isCancelled }
-        guard !isAsking, mayGoOn(), takeover.asks() else { return false }
+        guard !isAsking, mayGoOn(), takeover.asks() else { return .missing }
         isAsking = true
         // However this ends, movement counts again.
         defer {
             takeover.stopsAsking()
             isAsking = false
         }
-        guard let allowed = await answer(to: summary) else { return false }
+        guard let allowed = await answer(to: summary) else { return .missing }
         takeover.isAnswered()
-        guard await mouseRests(), mayGoOn() else { return false }
-        return allowed
+        guard await mouseRests(), mayGoOn() else { return .missing }
+        return allowed ? .allowed : .denied
     }
 
     /// Nil when there will be no answer.
@@ -102,11 +102,9 @@ public final class ApprovalFlow {
 
     /// Waits until the mouse is still, from when on it counts again.
     private func mouseRests() async -> Bool {
-        let end = now() + Self.longestRest
         while let wait = takeover.stopsAskingIfStill(at: now()) {
-            let left = end - now()
-            guard left > 0, !Task.isCancelled else { return false }
-            if await latch.waitForStop(orEndOf: { [sleep] in try await sleep(max(0.01, min(wait, left))) }) { return false }
+            guard !Task.isCancelled else { return false }
+            if await latch.waitForStop(orEndOf: { [sleep] in try await sleep(max(0.01, wait)) }) { return false }
         }
         return true
     }

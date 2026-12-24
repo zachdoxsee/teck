@@ -125,15 +125,29 @@ struct ApprovalFlowTests {
         #expect(mouseCounts)
     }
 
-    @Test func aMouseThatNeverRestsIsANo() async {
+    /// The user said yes, so it is not a no because the mouse moves on.
+    @Test func anAllowWaitsForTheMouseHoweverLongItMoves() async {
         let asked = await ask()
         takeover.mouse(dx: 3, dy: 0, isFromController: false, at: 100)
-        time.onSleep.withLock { $0 = { [takeover] in takeover.mouse(dx: 3, dy: 0, isFromController: false, at: $0) } }
+        time.onSleep.withLock { $0 = { [takeover] now in
+            if now < 130 { takeover.mouse(dx: 3, dy: 0, isFromController: false, at: now) }
+        } }
         card.answer(true)
-        #expect(await asked.value == false)
-        let end = time.now.withLock { $0 }
-        #expect(end >= 105 && end < 105.4)
+        #expect(await asked.value)
+        #expect(time.now.withLock { $0 } >= 130)
         #expect(mouseCounts)
+    }
+
+    @Test func noAnswerIsNotANo() async {
+        card.canShow = false
+        #expect(await flow.ask("x") == .missing)
+        card.canShow = true
+        let asked = Task { await flow.ask("x") }
+        for _ in 0..<1000 where !card.isOpen { await Task.yield() }
+        card.answer(false)
+        #expect(await asked.value == .denied)
+        latch.stop(.button)
+        #expect(await flow.ask("x") == .missing)
     }
 
     @Test func aStopIsANo() async {

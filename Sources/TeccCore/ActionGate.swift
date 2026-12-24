@@ -5,8 +5,29 @@ import CoreGraphics
 public protocol UserPrompts: Sendable {
     /// Asks for Allow. False for anything else.
     func approve(_ summary: String) async -> Bool
+    /// The same, for those that can tell a no from no answer.
+    func ask(_ summary: String) async -> ApprovalAnswer
     /// Tells the user what happens next. The action waits for this.
     func willAct(_ summary: String, action: MacAction) async
+}
+
+extension UserPrompts {
+    public func ask(_ summary: String) async -> ApprovalAnswer { await approve(summary) ? .allowed : .denied }
+}
+
+public enum ApprovalAnswer: Sendable, Equatable {
+    case allowed, denied
+    /// The user could not be asked, or something ended the question.
+    case missing
+
+    /// Why the step was not done. Nil if it may be.
+    var refusal: String? {
+        switch self {
+        case .allowed: nil
+        case .denied: "You said no"
+        case .missing: "The user was not asked or did not answer, so this was not done."
+        }
+    }
 }
 
 /// The only route from the model to the Mac.
@@ -29,11 +50,26 @@ public actor ActionGate {
         let summary: String, question: String?
 
         /// Whether the user would read the same and it would land on the same.
+        /// Where nobody was asked, a new title or place matters less: pages
+        /// change those while they load.
         func isSame(as other: Step, isPointer: Bool) -> Bool {
-            question == other.question && state.bundleID == other.state.bundleID
-                && state.windowTitle == other.state.windowTitle
-                && Self.isSame(target, other.target, isPointer: isPointer)
-                && Self.isSame(end, other.end, isPointer: isPointer)
+            let isStrict = question != nil
+            return question == other.question && state.bundleID == other.state.bundleID
+                && (!isStrict || state.windowTitle == other.state.windowTitle)
+                && Self.isSame(target, other.target, isPointer: isPointer && isStrict)
+                && Self.isSame(end, other.end, isPointer: isPointer && isStrict)
+        }
+
+        /// Whether keys would do the same in both.
+        func agrees(with other: Step) -> Bool {
+            func parts(_ step: Step) -> [Control] {
+                step.state.controls.map {
+                    Control(ref: "", role: $0.role, name: $0.name, actions: [], bounds: nil, protected: $0.protected,
+                            enabled: $0.enabled, focused: $0.focused, isDefault: $0.isDefault)
+                }
+            }
+            return state.bundleID == other.state.bundleID && state.windowTitle == other.state.windowTitle
+                && parts(self) == parts(other)
         }
 
         private static func isSame(_ one: Control?, _ other: Control?, isPointer: Bool) -> Bool {
@@ -53,10 +89,20 @@ public actor ActionGate {
     private let takeover: Takeover
     private let prompts: UserPrompts
     private let excluded: ExcludedApps
+    private let pause: @Sendable (Duration) async -> Void
     private var isBusy = false
+    /// Whether an app may still have to show what the last step did, so that a
+    /// look would find what was there before.
+    private var isUnsettled = false
     /// The app that gets what is typed. Nil when it may be another one than in
     /// the picture, because a step since then can have changed that.
     private var typingApp: String?
+
+    /// How long an app gets for that.
+    static let settling = Duration.milliseconds(120)
+    /// Between two looks that should agree, of which there are at most so many.
+    static let betweenLooks = Duration.milliseconds(50)
+    static let mostLooks = 4
 
     /// `excluded` holds the bundle IDs of apps that are never read or touched,
     /// and neither are their helpers.
@@ -64,30 +110,42 @@ public actor ActionGate {
         control: MacControl, policy: RiskPolicy, latch: StopLatch, takeover: Takeover, prompts: UserPrompts,
         excluded: Set<String>
     ) {
+        self.init(
+            control: control, policy: policy, latch: latch, takeover: takeover, prompts: prompts, excluded: excluded,
+            pause: { try? await Task.sleep(for: $0) })
+    }
+
+    init(
+        control: MacControl, policy: RiskPolicy, latch: StopLatch, takeover: Takeover, prompts: UserPrompts,
+        excluded: Set<String>, pause: @escaping @Sendable (Duration) async -> Void
+    ) {
         self.control = control
         self.policy = policy
         self.latch = latch
         self.takeover = takeover
         self.prompts = prompts
         self.excluded = ExcludedApps(excluded)
+        self.pause = pause
     }
 
     /// The model is about to see a picture with this app in front. Nil if it is not known.
-    func pictured(app: String?) { typingApp = app }
+    func pictured(app: String?) { (typingApp, isUnsettled) = (app, false) }
     /// Another app may be in front from now on.
-    func openedApp() { typingApp = nil }
+    func openedApp() { (typingApp, isUnsettled) = (nil, true) }
 
-    /// Asks about something that is no input. False for anything but Allow.
-    func allows(_ summary: String, because reason: String, asking: @Sendable (Bool) async -> Void) async -> Bool {
-        guard !isBusy else { return false }
+    /// Asks about something that is no input.
+    func ask(
+        _ summary: String, because reason: String, asking: @Sendable (Bool) async -> Void
+    ) async -> ApprovalAnswer {
+        guard !isBusy else { return .missing }
         isBusy = true
         defer { isBusy = false }
         let (stops, takeovers) = (latch.stopCount, takeover.count)
         await asking(true)
-        let allowed = await prompts.approve("\(summary)\n\(Self.warning(reason))")
+        let answer = await prompts.ask("\(summary)\n\(Self.warning(reason))")
         await asking(false)
-        return allowed && latch.stopCount == stops && takeover.count == takeovers && takeover.isTeccsTurn
-            && !Task.isCancelled
+        let mayGoOn = latch.stopCount == stops && takeover.count == takeovers && takeover.isTeccsTurn && !Task.isCancelled
+        return answer == .allowed && !mayGoOn ? .missing : answer
     }
 
     /// Carries out one action, at most once, if the policy allows it and the
@@ -126,7 +184,23 @@ public actor ActionGate {
             try checkStop()
             try Self.checkTabs(in: given)
             action = try Self.rounded(given)
+            if isUnsettled {
+                await pause(Self.settling)
+                try checkStop()
+            }
             step = try await prepare(action, warning: warning)
+            // The keyboard's place is not in the picture, and the step before
+            // may still be moving it. A place on the screen is where it is.
+            var looks = 1
+            while isUnsettled, action.start == nil, looks < Self.mostLooks {
+                await pause(Self.betweenLooks)
+                try checkStop()
+                let last = step
+                step = try await prepare(action, warning: warning)
+                looks += 1
+                if step.agrees(with: last) { break }
+            }
+            isUnsettled = false
 
             if let question = step.question {
                 await asking(true)
@@ -134,10 +208,10 @@ public actor ActionGate {
                     await asking(false)
                     throw error
                 }
-                let allowed = await prompts.approve(question)
+                let answer = await prompts.ask(question)
                 await asking(false)
                 try checkStop()
-                guard allowed else { throw Refusal(message: "You said no") }
+                if let why = answer.refusal { throw Refusal(message: why) }
 
                 // The screen may have changed meanwhile. What was approved is what
                 // the user read, so nothing else may happen instead.
@@ -154,14 +228,43 @@ public actor ActionGate {
         } catch {
             return .refused(error.message)
         }
-        // From here on, a stop has to reach `control.cancelAll()`.
-        let outcome = await control.perform(action, in: step.state)
-        if outcome == .done { note(action, in: step.state) }
+
+        await control.makeWay(for: action)
+        let outcome: ActionOutcome
+        do throws(Refusal) {
+            try checkStop()
+            // The arrow and the bar took their time, so once more just before.
+            let judged = step
+            var looks = 1
+            step = try await prepare(action, warning: warning)
+            while !step.isSame(as: judged, isPointer: action.start != nil) {
+                guard looks < Self.mostLooks else { throw Refusal(message: "The screen changed") }
+                try checkStop()
+                await pause(Self.betweenLooks)
+                step = try await prepare(action, warning: warning)
+                looks += 1
+            }
+            try checkStop()
+            // From here on, a stop has to reach `control.cancelAll()`.
+            outcome = await control.perform(action, in: step.state)
+        } catch {
+            outcome = .refused(error.message)
+        }
+        await control.hasActed()
+        note(action, outcome, in: step.state)
         return outcome
     }
 
     /// What this step means for who gets the next text.
-    private func note(_ action: MacAction, in state: ScreenState) {
+    private func note(_ action: MacAction, _ outcome: ActionOutcome, in state: ScreenState) {
+        if case .refused = outcome { return }
+        // Text too: only once an app has it does it turn on the button that
+        // Return presses.
+        switch action {
+        case .click, .drag, .key, .type: isUnsettled = true
+        case .move, .scroll: break
+        }
+        guard outcome == .done else { return }
         switch action {
         case .click, .drag, .key: typingApp = nil
         case .type: typingApp = state.bundleID

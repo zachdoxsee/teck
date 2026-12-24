@@ -14,7 +14,7 @@ private final class Poster: InputPoster {
     let state = Mutex(State())
     var events: [InputEvent] { state.withLock { $0.events } }
 
-    func canPress(_ key: String) -> Bool { key != "nokey" }
+    func needsShift(for key: String, isCommand: Bool) -> Bool? { key == "nokey" ? nil : key == "?" }
     func isKeyboardProtected() async -> Bool { state.withLock { $0.isProtected } }
     func post(_ event: InputEvent) {
         let (count, onPost) = state.withLock { state in
@@ -31,10 +31,14 @@ private final class Poster: InputPoster {
 }
 
 private final class Reader: ScreenReader {
+    struct Silent: Error {}
+    /// How many more reads fail, as those of an app that does not answer.
+    let silence = Mutex(0)
     let screen = Mutex(front())
     let points = Mutex<[CGPoint?]>([])
     func read(at point: CGPoint?) async throws -> ScreenState {
         points.withLock { $0.append(point) }
+        if silence.withLock({ $0 -= 1; return $0 >= 0 }) { throw Silent() }
         return screen.withLock { $0 }
     }
     func typingApp() async -> String? { nil }
@@ -126,6 +130,21 @@ private let every: [MacAction] = [
         ])
     }
 
+    @Test func shiftIsAddedWhereTheKeyboardNeedsIt() async throws {
+        #expect(try await perform(.key(["cmd", "?"])) == .done)
+        #expect(poster.events == [
+            .key("cmd", isDown: true, held: ["cmd"]), .key("shift", isDown: true, held: ["cmd", "shift"]),
+            .key("?", isDown: true, held: ["cmd", "shift"]), .key("?", isDown: false, held: ["cmd", "shift"]),
+            .key("shift", isDown: false, held: ["cmd"]), .key("cmd", isDown: false, held: []),
+        ])
+    }
+
+    /// It would log the user out, and nobody was asked about that.
+    @Test func anAddedShiftNeverReachesAnotherKey() async throws {
+        #expect(isRefused(try await perform(.key(["cmd", "q", "?"]))))
+        #expect(poster.events.isEmpty)
+    }
+
     @Test func textGoesInPiecesOfTwentyCharacters() async throws {
         let text = String(repeating: "abcdefghij", count: 4) + "xyz"
         #expect(try await perform(.type(text)) == .done)
@@ -205,9 +224,10 @@ private let every: [MacAction] = [
             let isWhole = whole.count == 1
             #expect(outcome == (isWhole ? .done : .unknown))
             #expect(stillDown.isEmpty)
-            // Only releases come after it.
+            // Only releases come after it, and the Escape that ends a drag.
             #expect(poster.events.dropFirst(number).allSatisfy {
                 switch $0 {
+                case .key("escape", _, _): if case .drag = action { true } else { false }
                 case .button(_, let isDown, _, _), .key(_, let isDown, _): !isDown
                 default: false
                 }
@@ -221,8 +241,19 @@ private let every: [MacAction] = [
         poster.after(5) { native.interrupt() }
         #expect(await native.perform(.drag(from: here, to: there), in: screen) == .unknown)
         guard case .drag(let last) = poster.events[4] else { return #expect(Bool(false)) }
-        #expect(poster.events.suffix(1) == [.button(.left, isDown: false, at: last, clicks: 1)])
-        #expect(poster.events.count == 6)
+        // Escape first, so that nothing is dropped there.
+        #expect(poster.events.dropFirst(5) == [
+            .key("escape", isDown: true, held: []), .key("escape", isDown: false, held: []),
+            .button(.left, isDown: false, at: last, clicks: 1),
+        ])
+    }
+
+    @Test func aDragStoppedBeforeItMovesNeedsNoEscape() async throws {
+        let native = makeControl()
+        let screen = try await native.look(for: nil)
+        poster.after(2) { native.interrupt() }
+        #expect(await native.perform(.drag(from: here, to: there), in: screen) == .unknown)
+        #expect(poster.events.dropFirst(2) == [.button(.left, isDown: false, at: here, clicks: 1)])
     }
 
     @Test func aStopBetweenThePiecesOfATextIsTheEndOfIt() async throws {
@@ -315,6 +346,33 @@ private let every: [MacAction] = [
         #expect(try await native.look(for: nil).isComplete == false)
         reader.screen.withLock { $0 = front([control("Own")]) }
         #expect(try await native.look(for: .click(here)).controls.map(\.name) == ["Own"])
+    }
+
+    @Test func anAppThatIsSlowIsAskedAgain() async throws {
+        reader.screen.withLock { $0 = front([control("Send")]) }
+        reader.silence.withLock { $0 = NativeControl.secondTries }
+        #expect(try await makeControl().look(for: .click(here)).controls.map(\.name) == ["Send"])
+    }
+
+    /// Not as if nothing were there: a missing "Send" would not show.
+    @Test(arguments: [MacAction.click(here), .key(["return"])])
+    func anAppThatStaysSilentIsNotAnEmptyScreen(action: MacAction) async {
+        reader.silence.withLock { $0 = 100 }
+        let native = makeControl(other: front())
+        await #expect(throws: Reader.Silent.self) { try await native.look(for: action) }
+        #expect(reader.points.withLock { $0.count } == NativeControl.secondTries + 1)
+    }
+
+    @Test func aBarePageIsLookedAtAgainForAPressOnly() async throws {
+        let page = Control(ref: "p", role: "web_area", name: "Page", actions: [], bounds: nil, protected: false,
+                           enabled: true, focused: false)
+        reader.screen.withLock { $0 = front([page]) }
+        let native = makeControl(other: front([control("Send")]))
+        #expect(try await native.look(for: .click(here)).controls.map(\.name) == ["Page", "Send"])
+        #expect(try await native.look(for: .scroll(at: here, direction: .down, amount: 1)).controls == [page])
+        // With no better answer, the page is one.
+        #expect(try await makeControl().look(for: .click(here)).controls == [page])
+        #expect(try await makeControl(other: front()).look(for: .click(here)).controls == [page])
     }
 
     /// What is under a point need not be in front.

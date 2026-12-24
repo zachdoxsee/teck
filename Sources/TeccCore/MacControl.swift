@@ -80,6 +80,11 @@ public protocol MacControl: Sendable {
     /// and the button that Return presses.
     func look(for action: MacAction?) async throws -> ScreenState
 
+    /// Moves Tecc's own windows out of the way of the action, and returns once
+    /// they are gone. Always followed by `hasActed()`, also without the action.
+    func makeWay(for action: MacAction) async
+    func hasActed() async
+
     /// Carries out one action, at most once.
     ///
     /// `.refused` always means that nothing at all was sent to the Mac.
@@ -98,4 +103,9 @@ public protocol MacControl: Sendable {
     /// until this returns, nor while an action it could not end is unanswered.
     /// To act again, call `look()` afterwards.
     func cancelAll() async
+}
+
+extension MacControl {
+    public func makeWay(for action: MacAction) async {}
+    public func hasActed() async {}
 }

@@ -15,7 +15,9 @@ struct NativeLook: ScreenReader {
     }
 
     func typingApp() async -> String? {
-        guard let pid = await Self.keyboardOwner() else { return nil }
+        // A wrong guess only means that nothing is typed before another look.
+        let owner = try? await Self.keyboardOwner()
+        guard let pid = owner ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
         let id = Self.bundleID(pid)
         if !excluded.contains(id), pid != getpid() {
             // Electron apps say nothing about their windows until asked. Early,
@@ -67,14 +69,17 @@ struct NativeLook: ScreenReader {
         }
     }
 
-    /// Nil if the app has nothing there, or does not answer.
+    /// Nil if the app has nothing there. Throws if it does not answer in time.
     private static func hit(_ pid: pid_t, at point: CGPoint, title: String) async throws -> ScreenState? {
         try await onItsThread(pid) {
+            let budget = Budget(), app = Self.app(pid)
             var found: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(app(pid), Float(point.x), Float(point.y), &found) == .success,
-                  let found else { return nil }
-            let budget = Budget(), target = Node(found, budget)
-            guard target.role != kAXApplicationRole, target.frame?.contains(point) == true else { return nil }
+            budget.ask { AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) }
+            guard let found else { return try budget.nothing() }
+            let target = Node(found, budget)
+            guard target.role != kAXApplicationRole, target.frame?.contains(point) == true else {
+                return try budget.nothing()
+            }
             var outer: [Node] = []
             // A picture or text can be pressed too, but means the button around it.
             while outer.count < 12, let last = Optional(outer.last ?? target),
@@ -83,7 +88,7 @@ struct NativeLook: ScreenReader {
                 outer.append(parent)
             }
             // "Paste" in a menu or a toolbar acts on the selected control.
-            let focus = Node(app(pid), budget).node(kAXFocusedUIElementAttribute)
+            let focus = Node(app, budget).node(kAXFocusedUIElementAttribute)
             return try state(
                 pid, title: target.windowTitle ?? title, first: outer.reversed(), target: target, focus: focus,
                 isComplete: !target.isWindow && !["AXWebArea", "AXScrollArea", "AXUnknown"].contains(target.role)
@@ -93,30 +98,38 @@ struct NativeLook: ScreenReader {
 
     // MARK: - Where the keyboard is
 
-    private static func keyboardOwner() async -> pid_t? {
-        let system = AXUIElementCreateSystemWide()
+    /// Throws when macOS does not say in time: another app than the front one can
+    /// have the keyboard, such as Spotlight.
+    private static func keyboardOwner() async throws -> pid_t? {
+        let budget = Budget(), system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, Budget.patience)
         var pid: pid_t = 0
-        if let app = Node(system, Budget()).element(kAXFocusedApplicationAttribute),
+        if let app = Node(system, budget).element(kAXFocusedApplicationAttribute),
            AXUIElementGetPid(app, &pid) == .success, pid != 0 { return pid }
+        _ = try budget.nothing()
         return NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
 
     private func keyboard() async throws -> ScreenState? {
-        guard let pid = await Self.keyboardOwner() else { return nil }
+        guard let pid = try await Self.keyboardOwner() else { return nil }
         if excluded.contains(Self.bundleID(pid)) { return Self.empty(pid) }
         return try await Self.onItsThread(pid) {
-            let app = Node(Self.app(pid), Budget())
-            let window = app.node(kAXFocusedWindowAttribute)
-            guard let focus = app.node(kAXFocusedUIElementAttribute) else {
-                return Self.empty(pid, title: window?.windowTitle ?? "")
-            }
-            var first = [window].compactMap { $0 }.filter { ["sheet", "dialog"].contains($0.roleName) }
+            let budget = Budget(), app = Node(Self.app(pid), budget)
+            let focus = app.node(kAXFocusedUIElementAttribute)
+            // Some apps name the window under a sheet as the focused one. Return
+            // goes to the sheet that the selected control is on.
+            let window = focus?.sheet ?? app.node(kAXFocusedWindowAttribute)
+            let title = (window ?? focus)?.windowTitle ?? ""
             let standard = window?.node(kAXDefaultButtonAttribute)
-            first += [standard].compactMap { $0 }.filter { $0 != focus }
+            var first = [window].compactMap { $0 }.filter { ["sheet", "dialog"].contains($0.roleName) }
+            // Return can press it with nothing selected, too.
+            guard let target = focus ?? standard else {
+                return try budget.nothing() ?? Self.empty(pid, title: title)
+            }
+            first += [standard].compactMap { $0 }.filter { $0 != target }
             return try Self.state(
-                pid, title: (window ?? focus).windowTitle ?? "", first: first, target: focus, focus: focus, standard: standard,
-                isComplete: !focus.isWindow
+                pid, title: title, first: first, target: target, focus: focus, standard: standard,
+                isComplete: focus?.isWindow == false
             )
         }
     }
@@ -186,25 +199,59 @@ struct NativeLook: ScreenReader {
 /// answer, nothing more is asked.
 private final class Budget {
     static let patience: Float = 0.25
-    private let end = ContinuousClock.now + .seconds(1)
-    private var isSilent = false
-    var isSpent: Bool { isSilent || ContinuousClock.now > end }
-    func note(_ error: AXError) { if error == .cannotComplete { isSilent = true } }
+    private let start = ContinuousClock.now
+    private var hasAnswer = false, isSilent = false
+    private var time: Duration { ContinuousClock.now - start }
+    var isSpent: Bool { isSilent || time > .seconds(1) }
+    /// What is inside a large area may take only a part of it.
+    var isHalfSpent: Bool { isSilent || time > .milliseconds(500) }
+
+    /// Asks an app something. False if that brought nothing.
+    @discardableResult func ask(_ question: () -> AXError) -> Bool {
+        guard !isSpent else { return false }
+        let before = time, error = question()
+        if error == .cannotComplete {
+            // An app that cannot be asked at all says so at once. It would never
+            // answer, so that must not count as one that is only slow.
+            if hasAnswer || time - before > .seconds(Double(Self.patience) / 2) { isSilent = true }
+        } else {
+            hasAnswer = true
+        }
+        return error == .success
+    }
+
+    /// Nil, but only if the app really had the time to say so.
+    func nothing() throws -> ScreenState? {
+        if isSpent { throw NativeLook.Incomplete() }
+        return nil
+    }
 }
 
 /// One element, with the questions Tecc asks about it.
 private struct Node: Equatable {
+    /// What most questions are about, asked for in one go because each one takes
+    /// a trip to the app, and only once.
+    private final class Facts {
+        var values: [String: CFTypeRef]?
+        var canPress: Bool?
+    }
+    private static let common = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
+        kAXHelpAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
+    ]
+
     let element: AXUIElement
     let budget: Budget
-    let role, subrole: String
+    private let facts = Facts()
 
     init(_ element: AXUIElement, _ budget: Budget) {
         AXUIElementSetMessagingTimeout(element, Budget.patience)
         self.element = element
         self.budget = budget
-        role = Self.value(element, kAXRoleAttribute, budget) as? String ?? ""
-        subrole = Self.value(element, kAXSubroleAttribute, budget) as? String ?? ""
     }
+
+    var role: String { text(kAXRoleAttribute) }
+    var subrole: String { text(kAXSubroleAttribute) }
 
     static func == (one: Node, other: Node) -> Bool { CFEqual(one.element, other.element) }
 
@@ -222,26 +269,49 @@ private struct Node: Equatable {
         return nil
     }
 
-    /// What it holds, parents first.
+    /// The sheet or dialog it is on, if any.
+    var sheet: Node? {
+        var top = isWindow ? self : node(kAXTopLevelUIElementAttribute)
+        if top == nil {
+            var outer = node(kAXParentAttribute)
+            for _ in 0..<20 {
+                guard let next = outer, !next.isWindow else { break }
+                outer = next.node(kAXParentAttribute)
+            }
+            top = outer
+        }
+        return top.flatMap { ["sheet", "dialog"].contains($0.roleName) ? $0 : nil }
+    }
+
+    /// What it holds, parents first. Only the nearest, so that a large area on a
+    /// web page does not take all of the time.
     var inside: [Node] {
         var found: [Node] = [], level = children
-        for _ in 0..<6 where !level.isEmpty && found.count < 60 {
-            found += level.prefix(60 - found.count)
-            level = level.prefix(60).flatMap(\.children)
+        for _ in 0..<4 where !level.isEmpty {
+            var next: [Node] = []
+            for node in level {
+                guard found.count < 30, !budget.isHalfSpent else { return found }
+                found.append(node)
+                next += node.children
+            }
+            level = next
         }
         return found
     }
 
     private var children: [Node] {
-        (value(kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(60).map { Node($0, budget) }
+        (value(kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(30).map { Node($0, budget) }
     }
 
     var isPressable: Bool { role == kAXButtonRole || role == "AXLink" || (!isWindow && canPress) }
 
     private var canPress: Bool {
+        if let known = facts.canPress { return known }
         var names: CFArray?
-        guard !budget.isSpent, AXUIElementCopyActionNames(element, &names) == .success else { return false }
-        return (names as? [String])?.contains(kAXPressAction) ?? false
+        budget.ask { AXUIElementCopyActionNames(element, &names) }
+        let canPress = (names as? [String])?.contains(kAXPressAction) ?? false
+        facts.canPress = canPress
+        return canPress
     }
 
     var frame: CGRect? {
@@ -290,21 +360,35 @@ private struct Node: Equatable {
 
     func node(_ attribute: String) -> Node? { element(attribute).map { Node($0, budget) } }
 
-    private func value(_ attribute: String) -> CFTypeRef? { Self.value(element, attribute, budget) }
+    private func value(_ attribute: String) -> CFTypeRef? {
+        if Self.common.contains(attribute) { return commonValues[attribute] }
+        var found: CFTypeRef?
+        return budget.ask { AXUIElementCopyAttributeValue(element, attribute as CFString, &found) } ? found : nil
+    }
+
+    private var commonValues: [String: CFTypeRef] {
+        if let known = facts.values { return known }
+        var list: CFArray?
+        budget.ask { AXUIElementCopyMultipleAttributeValues(element, Self.common as CFArray, [], &list) }
+        var values: [String: CFTypeRef] = [:]
+        // Where there is no value, an error stands in its place.
+        for (attribute, value) in zip(Self.common, list as? [CFTypeRef] ?? []) {
+            var error = AXError.success
+            if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .axError, &error) {
+                if error == .cannotComplete { budget.ask { error } }
+            } else {
+                values[attribute] = value
+            }
+        }
+        facts.values = values
+        return values
+    }
 
     private func text(_ attribute: String) -> String { value(attribute) as? String ?? "" }
 
     private func isSettable(_ attribute: String) -> Bool {
         var answer = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(element, attribute as CFString, &answer) == .success && answer.boolValue
-    }
-
-    private static func value(_ element: AXUIElement, _ attribute: String, _ budget: Budget) -> CFTypeRef? {
-        guard !budget.isSpent else { return nil }
-        var found: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &found)
-        budget.note(error)
-        return error == .success ? found : nil
+        return budget.ask { AXUIElementIsAttributeSettable(element, attribute as CFString, &answer) } && answer.boolValue
     }
 
     /// The names `RiskPolicy` knows, which are those of the NOCA controller.

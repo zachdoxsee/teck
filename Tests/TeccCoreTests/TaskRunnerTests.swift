@@ -219,7 +219,7 @@ private final class Rig: MacControl, UserPrompts, ScreenSharing {
     func makeRunner() -> TaskRunner {
         let gate = ActionGate(
             control: self, policy: RiskPolicy(), latch: latch, takeover: takeover, prompts: self,
-            excluded: ActionGate.defaultExclusions)
+            excluded: ActionGate.defaultExclusions, pause: { _ in })
         return TaskRunner(
             model: Model(rig: self), gate: gate, latch: latch, takeover: takeover, screen: self,
             openApp: { name in
@@ -298,7 +298,7 @@ private let point = CGPoint(x: 15, y: 15)
         await expectCleanEnd(.finished)
         #expect(rig.requests == ["Make it bold"])
         #expect(rig.steps.prefix(9) == [
-            .startSharing, .picture, .begin, .desktopPoint, .look, .willAct, .perform, .picture, .reply,
+            .startSharing, .picture, .begin, .desktopPoint, .look, .willAct, .look, .perform, .picture,
         ])
         #expect(rig.progress == [
             .started, .says("One moment.\n"), .doing("Clicking"), .says("It is bold.\n"), .finished,
@@ -652,7 +652,7 @@ private let point = CGPoint(x: 15, y: 15)
         #expect(results.map(\.isError) == [false])
     }
 
-    @Test(arguments: [("click", #"{"x":1}"#), ("click", #"{"x":1000,"y":2}"#), ("explode", "{}"), ("open_app", "{}")])
+    @Test(arguments: [("click", #"{"x":1}"#), ("click", #"{"x":1001,"y":2}"#), ("explode", "{}"), ("open_app", "{}")])
     func whatCannotBeReadIsNotDone(name: String, arguments: String) async {
         let results = await rig.outcome(of: call(name, arguments))
         #expect(results.map(\.isError) == [true])
@@ -683,6 +683,34 @@ private let point = CGPoint(x: 15, y: 15)
         #expect(rig.performed == [.type("hi"), .key(["return"])])
         #expect(rig.questions.count == 1)
         #expect(results == [CallResult(id: "1", name: "type", text: "Done.")])
+    }
+
+    /// Not once for the text and once more for Return.
+    @Test func aWarningAboutTextWithReturnIsAskedOnce() async {
+        let results = await rig.outcome(of: call("type", #"{"text":"hi","press_enter":true}"#, confirm: "Risky."))
+        #expect(rig.performed == [.type("hi"), .key(["return"])])
+        #expect(rig.questions.count == 1 && rig.questions.first?.contains("return") == true)
+        #expect(results.map(\.acknowledged) == [true])
+    }
+
+    @Test func aWarningAboutTextAloneIsAskedBeforeIt() async {
+        rig.deny()
+        _ = await rig.outcome(of: call("type", #"{"text":"hi"}"#, confirm: "Risky."))
+        #expect(rig.questions.count == 1 && rig.performed.isEmpty)
+    }
+
+    /// The user may have scrolled before answering.
+    @Test func nothingFollowsAQuestionInTheSameTurn() async {
+        let results = await rig.outcome(of: click("a", confirm: "Risky."), click("b"), call("wait", id: "c"))
+        #expect(rig.performed.count == 1)
+        #expect(results.map(\.text) == ["Done.", TaskRunner.afterQuestion, TaskRunner.afterQuestion])
+    }
+
+    @Test func anAnswerMayFollowAQuestion() async {
+        rig.answers(ModelTurn(text: "", calls: [click(confirm: "Risky."), answer("Yes")]))
+        await rig.run()
+        #expect(await rig.ended() == .finished)
+        #expect(rig.progress.contains(.answers("Yes")))
     }
 
     @Test func withoutTheTextThereIsNoReturn() async {

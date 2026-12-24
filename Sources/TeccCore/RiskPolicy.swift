@@ -39,8 +39,19 @@ public struct RiskPolicy: Sendable {
             touched += focused
             let keys = Set(Self.normalise(names))
             reason = Self.keyboardReason(keys: keys, names: names, presses: Self.presses(keys), focused: touched, in: state)
-        // What a drag does shows where it ends, see `judgeDrop`.
-        case .scroll, .move, .drag:
+        case .drag(let given, let end):
+            guard let point = Self.landingPoint(given), let end = Self.landingPoint(end) else {
+                return .refuse(reason: "That point is not on any display.")
+            }
+            touched += state.controls.filter { $0.enabled && Self.isHit($0, at: point) }
+            if touched.contains(where: Self.opensMenu) {
+                return .refuse(reason: "Letting go in a menu chooses what is there. Click the menu, then click the item.")
+            }
+            // Letting go on the same control is a click. So is an early stop,
+            // which lets go where the drag began.
+            reason = Self.pointerReason(touched.filter { Self.isButton($0) || Self.isHit($0, at: end) }, in: state)
+        // What else a drag does shows where it ends, see `judgeDrop`.
+        case .scroll, .move:
             reason = nil
         }
 
@@ -242,6 +253,13 @@ public struct RiskPolicy: Sendable {
 
     private static func isButton(_ control: Control) -> Bool {
         ["button", "menu_item", "menu_button", "checkbox", "switch"].contains(control.role)
+    }
+
+    /// Pressing it opens a menu, or it is part of one. Not a field with a list,
+    /// where dragging selects text.
+    private static func opensMenu(_ control: Control) -> Bool {
+        ["menu", "menu_bar", "menu_item", "menu_button"].contains(control.role)
+            || (control.role == "combobox" && control.actions.isDisjoint(with: ["set_text", "set_value"]))
     }
 
     /// Also an area that can be pressed, as web pages make them.

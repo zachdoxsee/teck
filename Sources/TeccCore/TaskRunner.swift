@@ -69,6 +69,7 @@ public actor TaskRunner {
     static let interrupted = "The user moved the mouse, so this may be done only in part. Look at the new picture."
     static let outOfDate = "Not done: the user used the Mac since the last picture. Look at the new picture."
     static let notDone = "Not done, because the step before it did not work."
+    static let afterQuestion = "Not done: the user was asked something, so the screen may have changed. Look at the new picture."
     private static let unknown = "It is not known whether this happened. Look at the new picture before doing anything else."
 
     private let model: any ComputerModel
@@ -98,6 +99,7 @@ public actor TaskRunner {
     // The time the user takes to answer does not count for the limit.
     private var asked = Duration.zero
     private var askedSince: Duration?
+    private var questionCount = 0
 
     /// `openApp` opens an app by name, or brings it to the front. False if it
     /// did not, also because the app is excluded: only the closure can tell.
@@ -287,6 +289,7 @@ public actor TaskRunner {
 
     private func userIsAsked(_ isAsked: Bool) {
         if isAsked {
+            questionCount += 1
             askedSince = askedSince ?? now()
         } else if let since = askedSince {
             asked += now() - since
@@ -296,11 +299,13 @@ public actor TaskRunner {
 
     // MARK: - Steps
 
-    /// One result for each call. After the first that did not work the model
-    /// has to look again, so the others are not done.
+    /// One result for each call. After the first that did not work, or that the
+    /// user was asked about, the model has to look again, so the others are not
+    /// done.
     private func carryOut(_ calls: [ModelCall]) async -> [CallResult] {
         var results: [CallResult] = []
         var reasonToSkip: String?
+        let questions = questionCount
         for call in calls {
             guard mayGoOn else { break }
             // It touches nothing, so it does not matter who has the Mac.
@@ -310,6 +315,10 @@ public actor TaskRunner {
             let answer: Answer
             if let reasonToSkip {
                 answer = Answer(text: reasonToSkip)
+            } else if !isAnswer, questionCount > questions {
+                // The user may have scrolled or clicked before answering.
+                answer = Answer(text: Self.afterQuestion)
+                reasonToSkip = Self.afterQuestion
             } else {
                 let done = await carryOut(call)
                 // Whatever came of it, the user may have changed it since.
@@ -372,9 +381,8 @@ public actor TaskRunner {
     /// For what is no input, so that only Google can want a question.
     private func allow(_ summary: String, _ warning: String?) async throws {
         guard let warning else { return }
-        guard await gate.allows(summary, because: warning, asking: { await self.userIsAsked($0) }) else {
-            throw Refusal(message: "You said no")
-        }
+        let answer = await gate.ask(summary, because: warning) { await self.userIsAsked($0) }
+        if let why = answer.refusal { throw Refusal(message: why) }
     }
 
     private func open(_ name: String, _ warning: String?) async throws -> Answer {
@@ -389,11 +397,12 @@ public actor TaskRunner {
         return Answer(text: "Opened.", isError: false, acknowledged: warning != nil)
     }
 
-    /// Return is judged on its own: it can send what was typed.
+    /// Return is judged on its own: it can send what was typed. So the warning
+    /// is about Return, and the user is asked about it only there.
     private func type(_ text: String, pressEnter: Bool, _ warning: String?) async throws -> Answer {
         var typed: Answer?
         if !text.isEmpty {
-            let answer = await act(.type(text), "Typing", warning)
+            let answer = await act(.type(text), "Typing", pressEnter ? nil : warning)
             guard pressEnter, !answer.isError else { return answer }
             typed = answer
         }

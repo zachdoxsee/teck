@@ -14,12 +14,30 @@ public struct GuardedControl: MacControl {
     private let latch: StopLatch
     private let takeover: Takeover
     private let obstacle: @Sendable () async -> Obstacle?
-    private let makeWay: @Sendable (CGPoint) async -> Void
-    private let hasActed: @Sendable () async -> Void
+    /// The points where the action presses and lets go.
+    private let clear: @Sendable ([CGPoint]) async -> Void
+    private let comeBack: @Sendable () async -> Void
 
-    /// `makeWay` moves Tecc's own windows off a point, because a click there
+    /// `clearing` moves Tecc's own windows off an area, because a click there
     /// would land on them. It returns once they are gone from there.
     /// `hasActed` lets them come back, also if the action was not done.
+    public init(
+        _ control: any MacControl, latch: StopLatch, takeover: Takeover,
+        obstacle: @escaping @Sendable () async -> Obstacle?, clearing: @escaping @Sendable (CGRect) async -> Void,
+        hasActed: @escaping @Sendable () async -> Void
+    ) {
+        self.control = control
+        self.latch = latch
+        self.takeover = takeover
+        self.obstacle = obstacle
+        clear = { points in
+            let areas = points.map { CGRect(origin: $0, size: CGSize(width: 1, height: 1)) }
+            if let first = areas.first { await clearing(areas.dropFirst().reduce(first) { $0.union($1) }) }
+        }
+        comeBack = hasActed
+    }
+
+    /// The same for one point at a time.
     public init(
         _ control: any MacControl, latch: StopLatch, takeover: Takeover,
         obstacle: @escaping @Sendable () async -> Obstacle?, makeWay: @escaping @Sendable (CGPoint) async -> Void,
@@ -29,25 +47,24 @@ public struct GuardedControl: MacControl {
         self.latch = latch
         self.takeover = takeover
         self.obstacle = obstacle
-        self.makeWay = makeWay
-        self.hasActed = hasActed
+        clear = { for point in $0 { await makeWay(point) } }
+        comeBack = hasActed
     }
 
     public func look(for action: MacAction?) async throws -> ScreenState { try await control.look(for: action) }
     public func cancelAll() async { await control.cancelAll() }
 
-    public func perform(_ action: MacAction, in state: ScreenState) async -> ActionOutcome {
-        let outcome = await tryOut(action, in: state)
-        await hasActed()
-        return outcome
+    /// The bar's panel is larger than the bar, and would catch the click. For a
+    /// drag both ends at once, or the bar could move from one to the other.
+    public func makeWay(for action: MacAction) async {
+        guard let start = action.start else { return }
+        if case .drag(_, let end) = action { await clear([start, end]) } else { await clear([start]) }
     }
 
-    private func tryOut(_ action: MacAction, in state: ScreenState) async -> ActionOutcome {
+    public func hasActed() async { await comeBack() }
+
+    public func perform(_ action: MacAction, in state: ScreenState) async -> ActionOutcome {
         let takeovers = takeover.count
-        // Before the pointer goes anywhere: the bar's panel is larger than the
-        // bar, and would catch the click.
-        if let start = action.start { await makeWay(start) }
-        if case .drag(_, let end) = action { await makeWay(end) }
         switch await obstacle() {
         case .notWatching:
             // There is no reason case for this; .button is the plain "stop now" one.

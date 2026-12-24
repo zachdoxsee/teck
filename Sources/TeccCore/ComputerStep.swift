@@ -123,12 +123,12 @@ private struct StepArguments {
 
     func isGiven(_ name: String) -> Bool { object[name].map { !($0 is NSNull) } ?? false }
 
-    /// Pixels to scroll have the same range as a place.
+    /// Pixels to scroll have the same range as a place. 1000 is the far edge.
     func place(_ name: String) throws(UnreadableStep) -> Int {
-        guard let value = values.whole(name), (0...999).contains(value) else {
+        guard let value = values.whole(name), (0...1000).contains(value) else {
             throw UnreadableStep(message: "\(name) has to be a whole number from 0 to 999.")
         }
-        return value
+        return min(value, 999)
     }
 
     func click(_ kind: ClickKind) throws(UnreadableStep) -> ComputerStep {

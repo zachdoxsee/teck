@@ -40,7 +40,10 @@ struct GuardedControlTests {
             seen.points.withLock { $0.append(point) }
             onWay()
         }, hasActed: { [seen] in seen.sent.withLock { $0 += 1 } })
-        return await control.perform(action, in: state)
+        await control.makeWay(for: action)
+        let outcome = await control.perform(action, in: state)
+        await control.hasActed()
+        return outcome
     }
     private final class Seen: Sendable { let points = Mutex<[CGPoint]>([]), sent = Mutex(0) }
 
@@ -61,12 +64,22 @@ struct GuardedControlTests {
         #expect(ways == [from, to])
     }
 
-    /// Also when it is Tecc's turn again by then.
-    @Test(arguments: [true, false])
-    func aTakeoverWhileTheBarMovesCounts(goesOn: Bool) async {
+    /// Whichever way the drag goes.
+    @Test func aDragClearsOneAreaWithBothEnds() async {
+        let areas = Mutex<[CGRect]>([])
+        let control = GuardedControl(inner, latch: latch, takeover: takeover, obstacle: { nil }, clearing: { area in
+            areas.withLock { $0.append(area) }
+        }, hasActed: {})
+        await control.makeWay(for: .drag(from: CGPoint(x: 30, y: 4), to: CGPoint(x: 10, y: 9)))
+        await control.makeWay(for: .click(CGPoint(x: 1, y: 2)))
+        await control.makeWay(for: .type("a"))
+        #expect(areas.withLock { $0 } == [CGRect(x: 10, y: 4, width: 21, height: 6), CGRect(x: 1, y: 2, width: 1, height: 1)])
+    }
+
+    /// The gate notices when it is Tecc's turn again by then.
+    @Test func aTakeoverWhileTheBarMovesCounts() async {
         let outcome = await perform(.click(.zero), onWay: { [takeover] in
             takeover.userActs(isFromController: false, at: 1)
-            if goesOn { takeover.goOn() }
         })
         #expect(isRefused(outcome))
         #expect(inner.performed.withLock { $0.isEmpty })

@@ -20,8 +20,9 @@ public enum InputEvent: Sendable, Equatable {
 
 /// Gives events to macOS.
 public protocol InputPoster: Sendable {
-    /// Whether this keyboard has the key.
-    func canPress(_ key: String) -> Bool
+    /// Whether Shift has to be held for this key on this keyboard. Nil if it
+    /// has no such key. Some keyboards have other keys while Command is held.
+    func needsShift(for key: String, isCommand: Bool) -> Bool?
     /// Whether a password field, here or in another app, has macOS keep the
     /// keyboard to itself.
     func isKeyboardProtected() async -> Bool
@@ -47,6 +48,8 @@ public final class NativeControl: MacControl {
     /// macOS takes no more of a text in one event.
     static let pieceLength = 20
     static let dragSteps = 20
+    /// How often an app that does not answer in time is asked again.
+    static let secondTries = 2
 
     private let poster: any InputPoster
     private let reader: any ScreenReader
@@ -79,18 +82,38 @@ public final class NativeControl: MacControl {
             state.looks += 1
             return "\(state.generation).\(state.looks)"
         }
-        let seen = try await reader.read(at: action?.start)
+        let seen = try await read(at: action?.start)
         var controls = seen.controls
         var isComplete = seen.isComplete
         // Only about the same app: what is under a point need not be in front.
-        if controls.isEmpty, let other = await otherLook(), other.bundleID == seen.bundleID {
-            controls = Self.part(of: other.controls, for: action)
+        if controls.isEmpty || Self.isBarePage(controls, for: action),
+           let other = await otherLook(), other.bundleID == seen.bundleID {
+            // The page itself is an answer too, if there is no better one.
+            controls += Self.part(of: other.controls, for: action)
             isComplete = other.isComplete
         }
         return ScreenState(
             stateID: id, bundleID: seen.bundleID, appName: seen.appName, windowTitle: seen.windowTitle,
             controls: controls, isComplete: isComplete
         )
+    }
+
+    private func read(at point: CGPoint?) async throws -> ScreenState {
+        for _ in 0..<Self.secondTries {
+            if let seen = try? await reader.read(at: point) { return seen }
+            try Task.checkCancellation()
+            await pause(.milliseconds(100))
+        }
+        return try await reader.read(at: point)
+    }
+
+    /// Whether macOS names only the web page under a press. Then the page may
+    /// not have said yet what is on it. Only a press is worth the longer look.
+    private static func isBarePage(_ controls: [Control], for action: MacAction?) -> Bool {
+        switch action {
+        case .click, .drag: controls.last?.role == "web_area"
+        case .move, .scroll, .type, .key, nil: false
+        }
     }
 
     /// What the action has to do with. A risky button elsewhere in the window
@@ -104,7 +127,7 @@ public final class NativeControl: MacControl {
 
     public func perform(_ action: MacAction, in screen: ScreenState) async -> ActionOutcome {
         let steps: [Step]
-        switch Self.steps(for: action, canPress: poster.canPress) {
+        switch Self.steps(for: action, needsShift: poster.needsShift) {
         case .success(let all): steps = all
         case .failure(let problem): return .refused(problem.why)
         }
@@ -143,8 +166,16 @@ public final class NativeControl: MacControl {
         var pressed: [InputEvent] = []
         var place = CGPoint.zero
         var hasPosted = false
-        // In the order of a hand: what was pressed last goes up first.
-        defer { for event in pressed.reversed() { poster.post(event.released(at: place)) } }
+        var isDragging = false
+        defer {
+            // What is dragged must not land where nobody judged it. Escape lets
+            // it go back.
+            if isDragging, !pressed.isEmpty {
+                for isDown in [true, false] { poster.post(.key("escape", isDown: isDown, held: [])) }
+            }
+            // In the order of a hand: what was pressed last goes up first.
+            for event in pressed.reversed() { poster.post(event.released(at: place)) }
+        }
 
         for step in steps {
             if case .wait(let milliseconds) = step {
@@ -162,6 +193,7 @@ public final class NativeControl: MacControl {
             poster.post(event)
             hasPosted = true
             place = event.place ?? place
+            if case .drag = event { isDragging = true }
             if event.isHeldDown { pressed.append(event) }
             if event.isRelease { pressed.removeAll { $0.isSameKey(as: event) } }
         }
@@ -174,7 +206,7 @@ public final class NativeControl: MacControl {
     )
 
     /// Everything the action does, or why it cannot be done.
-    private static func steps(for action: MacAction, canPress: (String) -> Bool) -> Result<[Step], Problem> {
+    private static func steps(for action: MacAction, needsShift: (String, Bool) -> Bool?) -> Result<[Step], Problem> {
         let nowhere = Result<[Step], Problem>.failure(Problem(why: "That is not a point on the screen."))
         switch action {
         case .move(let point):
@@ -193,10 +225,20 @@ public final class NativeControl: MacControl {
         case .key(let names):
             let keys = RiskPolicy.pressed(names)
             guard !keys.isEmpty else { return .failure(Problem(why: "There is no key to press.")) }
-            if let unknown = keys.first(where: { !canPress($0) }) {
-                return .failure(Problem(why: "This keyboard has no key \(ApprovalText.quoted(unknown) ?? "like that")."))
+            let isCommand = keys.contains("cmd")
+            var isShifted = false
+            for key in keys {
+                guard let shift = needsShift(key, isCommand) else {
+                    return .failure(Problem(why: "This keyboard has no key \(ApprovalText.quoted(key) ?? "like that")."))
+                }
+                isShifted = isShifted || shift
             }
-            return .success(press(keys))
+            // It has to stay the shortcut that was judged. So never for a letter,
+            // see `KeyLayout`, nor with another key, which would get Shift too.
+            if isShifted, !keys.contains("shift"), Set(keys).subtracting(RiskPolicy.heldKeys).count > 1 {
+                return .failure(Problem(why: "Press one key at a time."))
+            }
+            return .success(press(isShifted ? RiskPolicy.pressed(names + ["shift"]) : keys))
         case .type(let text):
             guard let text = typeable(text) else { return .failure(Problem(why: "The text holds a control character.")) }
             guard !text.isEmpty else { return .failure(Problem(why: "There is no text to type.")) }

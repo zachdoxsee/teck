@@ -11,8 +11,7 @@ final class NativeInput: InputPoster {
     private struct Source: @unchecked Sendable { let source: CGEventSource? }
 
     private let source: Source
-    /// The characters of the present keyboard layout, by the key they are on.
-    private let layout = Mutex<[String: CGKeyCode]>([:])
+    private let layout = Mutex(KeyLayout())
 
     init() {
         // Private, so that a key the user holds down does not mix with Tecc's.
@@ -25,29 +24,40 @@ final class NativeInput: InputPoster {
     /// macOS only tells it on the main thread. Call it before each request,
     /// because the user can change it.
     @MainActor func readLayout() {
-        var keys: [String: CGKeyCode] = [:]
+        var found = KeyLayout()
         if let input = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
            let property = TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData) {
             let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
             data.withUnsafeBytes { bytes in
                 guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
-                for code in CGKeyCode(0)..<128 where !Self.keypad.contains(code) {
-                    var dead: UInt32 = 0, count = 0
-                    var characters = [UniChar](repeating: 0, count: 4)
-                    let status = UCKeyTranslate(
-                        layout, code, UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
-                        OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, characters.count, &count, &characters
-                    )
-                    guard status == noErr, count > 0 else { continue }
-                    let text = String(decoding: characters.prefix(count), as: UTF16.self)
-                    if keys[text] == nil { keys[text] = code }
-                }
+                found = KeyLayout(
+                    plain: Self.keys(of: layout), shifted: Self.keys(of: layout, with: shiftKey),
+                    withCommand: Self.keys(of: layout, with: cmdKey))
             }
         }
-        layout.withLock { $0 = keys }
+        layout.withLock { $0 = found }
     }
 
-    func canPress(_ key: String) -> Bool { code(of: key) != nil }
+    /// The characters that the keys give while this modifier is held.
+    private static func keys(of layout: UnsafePointer<UCKeyboardLayout>, with modifier: Int = 0) -> [String: CGKeyCode] {
+        var keys: [String: CGKeyCode] = [:]
+        for code in CGKeyCode(0)..<128 where !keypad.contains(code) {
+            var dead: UInt32 = 0, count = 0
+            var characters = [UniChar](repeating: 0, count: 4)
+            let status = UCKeyTranslate(
+                layout, code, UInt16(kUCKeyActionDown), UInt32(modifier >> 8), UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, characters.count, &count, &characters
+            )
+            guard status == noErr, count > 0 else { continue }
+            let text = String(decoding: characters.prefix(count), as: UTF16.self)
+            if keys[text] == nil { keys[text] = code }
+        }
+        return keys
+    }
+
+    func needsShift(for key: String, isCommand: Bool) -> Bool? {
+        Self.codes[key] != nil ? false : layout.withLock { $0.key(for: key, isCommand: isCommand)?.needsShift }
+    }
 
     func isKeyboardProtected() async -> Bool { await MainActor.run { IsSecureEventInputEnabled() } }
 
@@ -75,7 +85,7 @@ final class NativeInput: InputPoster {
                 post(event)
             }
         case .key(let key, let isDown, let held):
-            guard let code = code(of: key) else { return }
+            guard let code = code(of: key, isCommand: held.contains("cmd")) else { return }
             post(CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown), held: held)
         case .scroll(let dx, let dy):
             post(CGEvent(
@@ -97,7 +107,9 @@ final class NativeInput: InputPoster {
 
     // MARK: - Keys
 
-    private func code(of key: String) -> CGKeyCode? { Self.codes[key] ?? layout.withLock { $0[key] } }
+    private func code(of key: String, isCommand: Bool) -> CGKeyCode? {
+        Self.codes[key] ?? layout.withLock { $0.key(for: key, isCommand: isCommand)?.code }
+    }
 
     private static let modifiers: [(String, CGEventFlags)] = [
         ("cmd", .maskCommand), ("ctrl", .maskControl), ("option", .maskAlternate), ("shift", .maskShift),

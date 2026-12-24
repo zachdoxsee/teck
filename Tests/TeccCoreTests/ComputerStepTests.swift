@@ -21,6 +21,7 @@ struct ComputerStepTests {
         ("right_click", .right), ("middle_click", .middle),
     ])
     func clicks(name: String, kind: ClickKind) throws {
+        #expect(try read(name, #"{"x": 0, "y": 1000}"#) == .click(x: 0, y: 999, kind))
         #expect(try read(name, #"{"x": 0, "y": 999, "intent": "Press it"}"#) == .click(x: 0, y: 999, kind))
     }
 
@@ -97,12 +98,12 @@ struct ComputerStepTests {
     }
 
     @Test(arguments: [
-        ("click", #"{"x": 1000, "y": 5}"#), ("click", #"{"x": -1, "y": 5}"#), ("click", #"{"x": "5", "y": 5}"#),
+        ("click", #"{"x": 1001, "y": 5}"#), ("click", #"{"x": -1, "y": 5}"#), ("click", #"{"x": "5", "y": 5}"#),
         ("click", #"{"x": 1.5, "y": 5}"#), ("click", #"{"x": 1e999, "y": 5}"#), ("click", "[]"), ("click", "nonsense"),
-        ("drag_and_drop", #"{"start_x": 1, "start_y": 2, "end_x": 3, "end_y": 1000}"#),
+        ("drag_and_drop", #"{"start_x": 1, "start_y": 2, "end_x": 3, "end_y": 1001}"#),
         ("scroll", #"{"x": 1, "y": 2, "direction": "sideways"}"#),
         ("scroll", #"{"x": 1, "y": 2, "direction": "up", "magnitude_in_pixels": -5}"#),
-        ("scroll", #"{"x": 1, "y": 2, "direction": "up", "magnitude_in_pixels": 1000}"#),
+        ("scroll", #"{"x": 1, "y": 2, "direction": "up", "magnitude_in_pixels": 1001}"#),
         ("scroll", #"{"x": 1, "y": 2, "direction": "up", "magnitude_in_pixels": "far"}"#),
         ("type", #"{"text": 5}"#), ("type", #"{"text": "Hi", "press_enter": "yes"}"#),
         ("wait", #"{"seconds": -1}"#), ("wait", #"{"seconds": "long"}"#),
