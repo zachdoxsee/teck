@@ -96,6 +96,8 @@ func aButtonWithARiskyNameAsks(name: String) {
     "Find and Replace...", "Find and Replace… ⌥⌘F", "New Post ⌘N", "Find Bob's post", "Don't Send...",
     "Find and Replace in Files…", "Find and Replace (⌘H)", "New Post (N)", "New blog post", "New bank transfer",
     "Clear", "History", "Comments", "Add a comment",
+    // Done at once when the user asked for it.
+    "Like", "Unlike", "Love", "Follow", "Unfollow", "Following", "Bookmark", "Repost", "Like this reel",
 ])
 func aButtonWithAnotherNameIsAllowed(name: String) {
     for role in ["button", "menu_item", "link", "row"] { #expect(!asks(control(name, role: role))) }
