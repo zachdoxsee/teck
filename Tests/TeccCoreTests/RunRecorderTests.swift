@@ -223,6 +223,64 @@ struct RunRecorderTests {
         }
     }
 
+    /// Then it did not hold the stop up.
+    @Test func anOpeningThatHadEndedBeforeTheStopIsNotNamed() {
+        recorder.begin()
+        recorder.actionEnded(recorder.actionBegins(opensApp: true), wasSent: true)
+        time.pass(1)
+        recorder.cancelled(recorder.stopped(.mouseMoved))
+        recorder.apply(.stopped(.mouseMoved))
+        #expect(finish().stop?.lastActionWasOpeningAnApp == false)
+
+        // Stopped before the run began.
+        recorder.begin()
+        recorder.actionEnded(recorder.actionBegins(opensApp: true), wasSent: false)
+        recorder.apply(.stopped(.button))
+        #expect(finish().stop?.lastActionWasOpeningAnApp == false)
+
+        // It never came back.
+        recorder.begin()
+        _ = recorder.actionBegins(opensApp: true)
+        time.pass(1)
+        recorder.cancelled(recorder.stopped(.mouseMoved))
+        #expect(finish().stop?.lastActionWasOpeningAnApp == true)
+    }
+
+    /// Writes down what arrives, in that order.
+    private actor OrderedModel: LiveModel {
+        nonisolated let events = AsyncStream<ModelEvent> { $0.finish() }
+        var arrived: [String] = []
+        func connect() {}
+        func send(text: String) { arrived.append(text) }
+        func send(frame jpeg: Data) {}
+        func send(result: String, isError: Bool, for call: ToolCall) { arrived.append(result) }
+        func close() { arrived.append("close") }
+    }
+
+    /// Ends like `TaskRunner`: the last answers go out, unawaited, before the close.
+    private actor Ending {
+        let model: any LiveModel
+        init(_ model: any LiveModel) { self.model = model }
+        func run() async {
+            let call = ToolCall(id: "1", name: "look", arguments: Data("{}".utf8))
+            for text in ["1", "2", "3"] {
+                Task.immediate { try? await model.send(result: text, isError: true, for: call) }
+            }
+            await model.close()
+        }
+    }
+
+    @Test func nothingOvertakesTheLastAnswer() async {
+        for _ in 0..<300 {
+            let model = OrderedModel()
+            await Ending(ObservedModel(model, recorder: recorder)).run()
+            let arrived = await model.arrived
+            guard arrived != ["1", "2", "3", "close"] else { continue }
+            Issue.record("They arrived as \(arrived).")
+            return
+        }
+    }
+
     @MainActor @Test func waitingForAllowIsTimed() {
         recorder.begin()
         let observed = ObservedCard(FakeCard(), recorder: recorder)
@@ -279,7 +337,7 @@ struct RunRecorderTests {
     }
 
     @Test func onlyMovingTheMouseCanBePlanned() {
-        for (reason, isPlanned) in [(StopReason.mouseMoved, true), (.button, false), (.doubleEscape, false), (.connectionLost, false)] {
+        for (reason, isPlanned) in [(StopReason.mouseMoved, true), (.button, false), (.doubleEscape, false), (.connectionLost, false), (.controllerEnded, false)] {
             recorder.begin()
             recorder.cancelled(recorder.stopped(reason))
             #expect(finish(planned: true).stop?.wasPlanned == isPlanned)
@@ -304,6 +362,7 @@ struct RunRecorderTests {
         let ends: [(Progress, RunEnd)] = [
             (.finished, .finished), (.stopped(.mouseMoved), .mouseMoved), (.stopped(.doubleEscape), .doubleEscape),
             (.stopped(.button), .stopButton), (.stopped(.connectionLost), .connectionLost),
+            (.stopped(.controllerEnded), .controllerEnded), (.failed(TaskRunner.screenNotCaptured), .screenNotCaptured),
             (.failed(TaskRunner.noAnswer), .noAnswer), (.failed(TaskRunner.tooLong), .tooLong),
             (.failed(TaskRunner.tooManySteps), .tooManySteps), (.failed(TaskRunner.sharingEnded), .sharingEnded),
             (.failed("SECRET"), .modelFailed),

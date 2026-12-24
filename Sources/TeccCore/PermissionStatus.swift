@@ -17,6 +17,18 @@ public struct PermissionStatus: Sendable {
     /// Names of the grants still missing, in plain words.
     public var missing: [String] { missingToStart + (listening ? [] : ["Input Monitoring"]) }
 
+    /// What to do if macOS does not ask, for example after Deny. Nil if nothing is missing.
+    public var help: String? {
+        var panes: [String] = []
+        // macOS keeps both under this name.
+        if !accessibility || !input { panes.append("Accessibility") }
+        if !screen { panes.append("Screen & System Audio Recording") }
+        if !listening { panes.append("Input Monitoring") }
+        guard !panes.isEmpty else { return nil }
+        return "If macOS does not ask, or you chose Deny before, turn on Tecc in System Settings, Privacy & Security: "
+            + panes.joined(separator: ", ") + ". If it is still listed here after that, quit and reopen Tecc."
+    }
+
     /// Without Input Monitoring, which `HumanInputMonitor.start()` decides.
     public var missingToStart: [String] {
         var names: [String] = []

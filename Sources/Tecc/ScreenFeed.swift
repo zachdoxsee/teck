@@ -15,14 +15,15 @@ struct ScreenCapture: Sendable {
         FrameFeed(capture: capture, displays: { Screens.displays() }, willShare: willShare)
     }
 
-    /// The display with the front window, without the excluded apps. Nil if
-    /// anything about that is not certain.
-    func capture() async -> Shot? {
+    /// The display with the front window, without the excluded apps. Nothing
+    /// if it is not certain which one that is.
+    func capture() async -> Capture {
         let displays = Screens.displays()
-        guard let display = ScreenGeometry.display(showing: Screens.frontWindow(), in: displays) else { return nil }
-        guard let image = try? await image(of: display), Screens.displays() == displays,
-              let jpeg = Self.jpeg(image) else { return nil }
-        return Shot(jpeg: jpeg, display: display, displays: displays)
+        guard let display = ScreenGeometry.display(showing: Screens.frontWindow(), in: displays) else { return .nothing }
+        let image = try? await image(of: display)
+        guard Screens.displays() == displays else { return .nothing }
+        guard let image, let jpeg = Self.jpeg(image) else { return .failed }
+        return .shot(Shot(jpeg: jpeg, display: display, displays: displays))
     }
 
     private func image(of display: Display) async throws -> CGImage? {

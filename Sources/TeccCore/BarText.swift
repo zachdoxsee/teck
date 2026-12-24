@@ -65,6 +65,7 @@ public struct BarText: Sendable, Equatable {
         case .doubleEscape: "Stopped, because you pressed Escape twice."
         case .button: "Stopped."
         case .connectionLost: "Stopped, because the connection was lost."
+        case .controllerEnded: "Stopped, because the part of Tecc that works the Mac ended unexpectedly."
         }
     }
 }

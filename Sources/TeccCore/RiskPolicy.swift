@@ -532,6 +532,10 @@ public struct RiskPolicy: Sendable {
         return keyAliases[name] ?? name
     }
 
+    static func entersText(_ action: MacAction) -> Bool {
+        if case .key(let names) = action { entersText(action, keys: Set(normalise(names))) } else { entersText(action, keys: []) }
+    }
+
     /// Whether the action would put text into a field.
     private static func entersText(_ action: MacAction, keys: Set<String>) -> Bool {
         switch action {

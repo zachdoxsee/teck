@@ -103,7 +103,7 @@ private final class Rig: MacControl, UserPrompts, ScreenSharing {
     let gate: Mutex<ActionGate?> = Mutex(nil)
     let events: AsyncStream<ModelEvent>
     private let say: AsyncStream<ModelEvent>.Continuation
-    let frameFeed = AsyncStream.makeStream(of: Data.self)
+    let frameFeed = AsyncThrowingStream.makeStream(of: Data.self)
 
     init() { (events, say) = AsyncStream.makeStream(of: ModelEvent.self) }
 
@@ -187,7 +187,7 @@ private final class Rig: MacControl, UserPrompts, ScreenSharing {
     }
 
     // ScreenSharing
-    func start() async throws -> AsyncStream<Data> {
+    func start() async throws -> AsyncThrowingStream<Data, any Error> {
         try await enterOrFail(.startSharing)
         return frameFeed.stream
     }
@@ -1095,6 +1095,17 @@ private let done = "Done. Look again to see what changed."
         await rig.begin()
         rig.frameFeed.continuation.finish()
         await expectCleanEnd(.failed("Screen sharing ended."))
+    }
+
+    @Test func aScreenThatCannotBeCapturedEndsTheRun() async {
+        await rig.begin()
+        rig.frameFeed.continuation.finish(throwing: CocoaError(.featureUnsupported))
+        await expectCleanEnd(.failed(TaskRunner.screenNotCaptured))
+        #expect(TaskRunner.screenNotCaptured.hasPrefix("The screen could not be captured."))
+        // `BarText` shortens what is longer.
+        var text = BarText()
+        text.apply(.failed(TaskRunner.screenNotCaptured))
+        #expect(text.status == TaskRunner.screenNotCaptured)
     }
 }
 

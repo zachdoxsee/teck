@@ -23,7 +23,7 @@ Choose a task, do its setup, and press Start. The window goes away while the tas
 - Without a key or an access that Tecc needs, a run does not start and nothing is recorded. The same goes for a run that ends before a session with the model began, because the controller or the connection did not start or you stopped it. Tecc says what was missing.
 - Every other run counts. It is written down as failed before it begins and replaced when it ends, so it stays a failed run if Tecc crashes or is forced to quit, even if that happens while it is still preparing.
 - After a run, Tecc asks up to two questions, each in its own place. A click within a second after a question appears does not count. You can change your answers until the next run starts.
-- If you quit during the task that changes a setting, Tecc stops it first and then tells you if the setting is not back.
+- If you quit during the task that changes a setting, Tecc stops it first and then tells you if the setting is not back. It does not when you log out, restart or shut down.
 - Do all ten on one day. The results are kept per day.
 - Then repeat two tasks with "I will move the mouse during this run" ticked, and move the mouse while Tecc acts. That can only be chosen from the second run on, because the first one is for the score.
 - For the message, type your own address. Before you press Allow, check that nobody else is a recipient.
@@ -41,9 +41,9 @@ The same as for any request: the exact text that the window shows, about one ima
 - the seconds from the request to the first action and to the end. The start of the controller is part of both, so the first run after opening Tecc is slower. Looking is not an action
 - the seconds of that time in which the question with Allow was on the screen. The time to the end includes them, and so does the time to the first action if a question came before it
 - the number of actions sent to the Mac (opened apps count too), and of approvals asked, allowed and cancelled. An approval that a stop ended is neither allowed nor cancelled
-- how the run ended, as one of a fixed list of words. `neverFinished` means that Tecc was gone before the end, and then the figures are `null`
+- how the run ended, as one of a fixed list of words. `neverFinished` means that Tecc was gone before the end, and then the figures are `null`. `controllerEnded` means that the part that works the Mac ended by itself, and `screenNotCaptured` that five images of the screen in a row could not be taken
 - for a stop, its reason, whether you had planned it, and the time until the last action had returned and everything was cancelled. `Tecc --self-test` measures a stop more closely
-- for a stop, whether the last action was opening an app. macOS cannot take that back, so such a stop can take longer. The mark only explains the time: the limit is the same
+- for a stop, whether an app was still being opened when the stop came. macOS cannot take that back, so such a stop can take longer. The mark only explains the time: the limit is the same
 - the tokens per turn, added up, or `null` if Google sent no counts
 - the latest count that Google gave for the whole session, or `null`. It is never added to the tokens per turn. If it is higher than their sum, the sum is incomplete
 - how many token counts were left out because Tecc does not know their name or cannot read them. Above 0, the token figures may be too low. The names are not kept. Counts that arrive after the end of the run are missing from all three figures, because no run is made longer to wait for them
@@ -58,7 +58,7 @@ It never holds text from the screen, the model, you or an error message, and no 
 - **Good enough:** at least 6 of the 10 first runs succeeded.
 - **Measure other models:** fewer than 6 did.
 
-Beside it the window shows how many planned stops were timed, out of two. "Good enough" with fewer than two says nothing yet about how fast Tecc stops while it acts.
+Beside it the window shows how many planned stops were timed, out of two. A stop before the first action does not count, because there was nothing to end. "Good enough" with fewer than two says nothing yet about how fast Tecc stops while it acts.
 
 ### Repeating it on the same day
 

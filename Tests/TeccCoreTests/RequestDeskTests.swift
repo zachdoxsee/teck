@@ -109,9 +109,32 @@ struct RequestDeskTests {
         world.run?.finish()
         await untilIdle()
         #expect(world.progress == [.started, .finished])
-        #expect(world.control.cancels.withLock { $0 } == 1)
+        // At its end, and once more when everything has closed.
+        #expect(world.control.cancels.withLock { $0 } == 2)
         #expect(world.steps.last == "unwatch")
         #expect(world.phases == [.preparing, .running, .ending, .idle])
+    }
+
+    /// Closing the model and the sharing can take seconds, in which an action
+    /// would go on.
+    @Test(arguments: [TeccCore.Progress.finished, .failed("It broke."), .stopped(.controllerEnded)])
+    func whateverEndsItTheLastActionIsCancelledAtOnce(end: TeccCore.Progress) async {
+        desk.send("x")
+        await until { world.run != nil }
+        for step in [Progress.started, .says("a"), .doing("b"), .opening("c")] { world.run?.yield(step) }
+        await until { world.progress.count == 4 }
+        #expect(world.control.cancels.withLock { $0 } == 0)
+        // An answer to it is not waited for, so that the end shows at once.
+        world.control.isHeld.withLock { $0 = true }
+        world.run?.yield(end)
+        await until { world.control.cancels.withLock { $0 } == 1 }
+        #expect(world.control.cancels.withLock { $0 } == 1)
+        #expect(world.progress.last == end)
+        #expect(desk.phase == .running)
+        world.control.isHeld.withLock { $0 = false }
+        world.run?.finish()
+        await untilIdle()
+        #expect(world.control.cancels.withLock { $0 } == 2)
     }
 
     /// A stop after this one is real, so nothing may be forgotten later.

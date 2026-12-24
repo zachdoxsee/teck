@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import TeccCore
 
 /// `Tecc --measure [folder]`: carries out the tasks in `measure/tasks.json`, one
@@ -57,15 +58,28 @@ final class Measure: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Only known until this returns.
+        let isUserLeaving = Self.isUserLeaving
         Task {
             // The stop comes first, so that no question holds it up.
             await assistant.quit()
             if record != nil { await settle() }
             record?()
-            warnAboutSetting()
+            // It would hold up the logout, and nobody may be there to answer.
+            if !isUserLeaving { warnAboutSetting() }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// Whether macOS quits Tecc for a logout, restart or shutdown.
+    private static var isUserLeaving: Bool {
+        let reasons = [
+            kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown,
+        ].map { OSType($0) }
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        guard let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) else { return false }
+        return reasons.contains(reason.enumCodeValue) || reasons.contains(reason.typeCodeValue)
     }
 
     /// Shows only what the user has to do. Tecc never sets it.

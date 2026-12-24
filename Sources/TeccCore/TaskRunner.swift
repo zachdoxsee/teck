@@ -14,12 +14,20 @@ public enum Progress: Sendable, Equatable {
     case needsAllow(String)
     // One of these comes last.
     case stopped(StopReason), finished, failed(String)
+
+    var isEnd: Bool {
+        switch self {
+        case .stopped, .finished, .failed: true
+        case .started, .says, .doing, .opening, .needsAllow: false
+        }
+    }
 }
 
 public protocol ScreenSharing: Sendable {
-    /// Begins sharing and returns the frames, as JPEG. Has to give up soon
-    /// after its task is cancelled: `stop()` waits up to 5 seconds for that.
-    func start() async throws -> AsyncStream<Data>
+    /// Begins sharing and returns the frames, as JPEG. They end with an error if
+    /// the screen cannot be captured. Has to give up soon after its task is
+    /// cancelled: `stop()` waits up to 5 seconds for that.
+    func start() async throws -> AsyncThrowingStream<Data, any Error>
     /// From 0-1000 in the latest frame. Nil for a point that is not shared.
     func desktopPoint(x: Int, y: Int) async -> CGPoint?
     /// Also called when sharing did not begin. Called while `start()` still
@@ -51,6 +59,8 @@ public actor TaskRunner {
     static let tooLong = "The task was not finished after 10 minutes."
     static let tooManySteps = "The task was not finished after \(mostCalls) steps."
     static let sharingEnded = "Screen sharing ended."
+    static let screenNotCaptured = "The screen could not be captured. Check that Tecc is turned on in System Settings, "
+        + "Privacy & Security, Screen & System Audio Recording. If it is, quit and reopen Tecc."
     private static let stoppedMessage = "The user stopped Tecc."
 
     private let model: LiveModel
@@ -70,7 +80,7 @@ public actor TaskRunner {
     /// was stopped, even if the user has resumed since.
     private var stopsBefore = 0
     private var tasks: [Task<Void, Never>] = []
-    private var sharing: Task<AsyncStream<Data>, any Error>?
+    private var sharing: Task<AsyncThrowingStream<Data, any Error>, any Error>?
     private var isSharingStopped = false
 
     // Tool calls
@@ -195,12 +205,17 @@ public actor TaskRunner {
     }
 
     /// Runs beside everything else, so a slow frame holds nothing up.
-    private func forward(_ frames: AsyncStream<Data>) async {
-        for await frame in frames {
-            guard mayGoOn else { return }
-            // It fails while the connection is renewed. If it broke,
-            // `.disconnected` ends the run.
-            try? await model.send(frame: frame)
+    private func forward(_ frames: AsyncThrowingStream<Data, any Error>) async {
+        do {
+            for try await frame in frames {
+                guard mayGoOn else { return }
+                // It fails while the connection is renewed. If it broke,
+                // `.disconnected` ends the run.
+                try? await model.send(frame: frame)
+            }
+        } catch {
+            conclude(.failed(Self.screenNotCaptured))
+            return
         }
         conclude(.failed(Self.sharingEnded))
     }

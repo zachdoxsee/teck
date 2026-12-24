@@ -22,7 +22,7 @@ final class Assistant {
 
     private let setup: Setup
     private let excluded: Set<String>
-    private let controller = ControllerProcess()
+    private let controller: ControllerProcess
     private let monitor: HumanInputMonitor
     private let card: Card
     private let outline = Outline()
@@ -56,7 +56,9 @@ final class Assistant {
         }
         self.client = client
         let mouse = MousePause()
-        monitor = HumanInputMonitor(latch: latch, mouse: mouse)
+        let group = ControllerGroup()
+        controller = ControllerProcess(group: group)
+        monitor = HumanInputMonitor(latch: latch, mouse: mouse, controller: group)
         card = Card(nextTo: bar)
         let shown: any ApprovalCard = if let recorder { ObservedCard(card, recorder: recorder) } else { card }
         approval = ApprovalFlow(card: shown, latch: latch, mouse: mouse)
@@ -83,7 +85,7 @@ final class Assistant {
             setup.recorder?.apply(progress)
             bar.update { $0.apply(progress) }
         }
-        controller.onUnexpectedEnd = { [latch] in latch.stop(.connectionLost) }
+        controller.onUnexpectedEnd = { [latch] in latch.stop(.controllerEnded) }
         bar.view.onSend = { [unowned self] in desk.send($0) }
         bar.view.onStop = { [unowned self] in desk.stop(.button) }
         bar.view.onClose = { [unowned self] in close() }

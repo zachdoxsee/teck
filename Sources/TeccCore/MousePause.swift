@@ -16,10 +16,10 @@ public final class MousePause: Sendable {
     public init() {}
 
     /// Call for each movement. False while movement does not count.
-    public func counts(dx: Double, dy: Double, sourcePID: Int64, at time: TimeInterval) -> Bool {
+    public func counts(dx: Double, dy: Double, isFromController: Bool, at time: TimeInterval) -> Bool {
         state.withLock { state in
             guard state.isPaused else { return true }
-            if sourcePID == 0, dx != 0 || dy != 0 { state.lastMove = time }
+            if !isFromController, dx != 0 || dy != 0 { state.lastMove = time }
             return false
         }
     }

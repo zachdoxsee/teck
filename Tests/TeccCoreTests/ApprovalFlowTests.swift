@@ -6,37 +6,37 @@ import Testing
 struct MousePauseTests {
     @Test func movementCountsUnlessTheUserIsAsked() {
         let mouse = MousePause()
-        #expect(mouse.counts(dx: 9, dy: 0, sourcePID: 0, at: 1))
+        #expect(mouse.counts(dx: 9, dy: 0, isFromController: false, at: 1))
         mouse.begin()
-        #expect(!mouse.counts(dx: 9, dy: 0, sourcePID: 0, at: 2))
+        #expect(!mouse.counts(dx: 9, dy: 0, isFromController: false, at: 2))
         mouse.end()
-        #expect(mouse.counts(dx: 9, dy: 0, sourcePID: 0, at: 2.1))
+        #expect(mouse.counts(dx: 9, dy: 0, isFromController: false, at: 2.1))
     }
 
     @Test func itEndsOnlyWhenTheMouseIsStill() {
         let mouse = MousePause()
         mouse.begin()
-        _ = mouse.counts(dx: 1, dy: 0, sourcePID: 0, at: 10)
+        _ = mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10)
         let wait = mouse.endIfStill(at: 10.1)
         #expect(wait.map { abs($0 - 0.2) < 0.001 } == true)
-        #expect(!mouse.counts(dx: 1, dy: 0, sourcePID: 0, at: 10.2))
+        #expect(!mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10.2))
         #expect(mouse.endIfStill(at: 10.45) != nil)
         #expect(mouse.endIfStill(at: 10.51) == nil)
-        #expect(mouse.counts(dx: 1, dy: 0, sourcePID: 0, at: 10.52))
+        #expect(mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10.52))
     }
 
-    @Test func movesOfProgramsAndOfNoDistanceAreNotTheUsers() {
+    @Test func movesOfTheControllerAndOfNoDistanceAreNotTheUsers() {
         let mouse = MousePause()
         mouse.begin()
-        _ = mouse.counts(dx: 50, dy: 0, sourcePID: 77, at: 10)
-        _ = mouse.counts(dx: 0, dy: 0, sourcePID: 0, at: 10)
+        _ = mouse.counts(dx: 50, dy: 0, isFromController: true, at: 10)
+        _ = mouse.counts(dx: 0, dy: 0, isFromController: false, at: 10)
         #expect(mouse.endIfStill(at: 10.01) == nil)
     }
 
     @Test func aMoveBeforeTheQuestionDoesNotMatter() {
         let mouse = MousePause()
         mouse.begin()
-        _ = mouse.counts(dx: 1, dy: 0, sourcePID: 0, at: 10)
+        _ = mouse.counts(dx: 1, dy: 0, isFromController: false, at: 10)
         mouse.end()
         mouse.begin()
         #expect(mouse.endIfStill(at: 10.01) == nil)
@@ -117,7 +117,7 @@ struct ApprovalFlowTests {
         )
     }
 
-    private var mouseCounts: Bool { mouse.counts(dx: 9, dy: 0, sourcePID: 0, at: 1) }
+    private var mouseCounts: Bool { mouse.counts(dx: 9, dy: 0, isFromController: false, at: 1) }
 
     private func ask() async -> Task<Bool, Never> {
         let asked = Task { await flow.approve("Press “Send”") }
@@ -141,10 +141,10 @@ struct ApprovalFlowTests {
 
     @Test func itWaitsUntilTheMouseIsStill() async {
         let asked = await ask()
-        #expect(!mouse.counts(dx: 3, dy: 0, sourcePID: 0, at: 99.9))
+        #expect(!mouse.counts(dx: 3, dy: 0, isFromController: false, at: 99.9))
         // Moves once more while the flow waits.
         time.onSleep.withLock { $0 = { [mouse] now in
-            if now < 100.25 { _ = mouse.counts(dx: 3, dy: 0, sourcePID: 0, at: now) }
+            if now < 100.25 { _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: now) }
         } }
         card.answer(true)
         #expect(await asked.value)
@@ -154,8 +154,8 @@ struct ApprovalFlowTests {
 
     @Test func aMouseThatNeverRestsIsANo() async {
         let asked = await ask()
-        _ = mouse.counts(dx: 3, dy: 0, sourcePID: 0, at: 100)
-        time.onSleep.withLock { $0 = { [mouse] in _ = mouse.counts(dx: 3, dy: 0, sourcePID: 0, at: $0) } }
+        _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: 100)
+        time.onSleep.withLock { $0 = { [mouse] in _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: $0) } }
         card.answer(true)
         #expect(await asked.value == false)
         let end = time.now.withLock { $0 }
@@ -181,7 +181,7 @@ struct ApprovalFlowTests {
 
     @Test func aStopWhileTheMouseComesToRestIsANo() async {
         let asked = await ask()
-        _ = mouse.counts(dx: 3, dy: 0, sourcePID: 0, at: 100)
+        _ = mouse.counts(dx: 3, dy: 0, isFromController: false, at: 100)
         time.onSleep.withLock { $0 = { [latch] _ in latch.stop(.button) } }
         card.answer(true)
         #expect(await asked.value == false)

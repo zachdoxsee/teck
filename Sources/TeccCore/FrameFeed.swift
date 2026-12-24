@@ -15,28 +15,41 @@ public struct Shot: Sendable {
     }
 }
 
+/// What came of trying to take an image.
+public enum Capture: Sendable {
+    case shot(Shot)
+    /// There is nothing that may be shared now.
+    case nothing
+    case failed
+}
+
 /// Shares one image of the screen a second, for one request.
 public actor FrameFeed: ScreenSharing {
-    private let capture: @Sendable () async -> Shot?
+    private let capture: @Sendable () async -> Capture
     private let displays: @Sendable () -> [Display]
     private let willShare: @Sendable () async -> Void
     private let sleep: @Sendable (Duration) async throws -> Void
     private var latest: Shot?
-    private var frames: AsyncStream<Data>.Continuation?
+    private var frames: AsyncThrowingStream<Data, any Error>.Continuation?
     private var loop: Task<Void, Never>?
     private var isStopped = false
+    /// In a row.
+    private var failures = 0
+    private static let mostFailures = 5
 
-    /// `capture` gives nil when there is nothing that may be shared.
+    /// Ends the frames once too many captures in a row have failed.
+    struct CannotCapture: Error {}
+
     /// `willShare` is called, and waited for, before the first image.
     public init(
-        capture: @escaping @Sendable () async -> Shot?, displays: @escaping @Sendable () -> [Display],
+        capture: @escaping @Sendable () async -> Capture, displays: @escaping @Sendable () -> [Display],
         willShare: @escaping @Sendable () async -> Void
     ) {
         self.init(capture: capture, displays: displays, willShare: willShare) { try await Task.sleep(for: $0) }
     }
 
     init(
-        capture: @escaping @Sendable () async -> Shot?, displays: @escaping @Sendable () -> [Display],
+        capture: @escaping @Sendable () async -> Capture, displays: @escaping @Sendable () -> [Display],
         willShare: @escaping @Sendable () async -> Void, sleep: @escaping @Sendable (Duration) async throws -> Void
     ) {
         self.capture = capture
@@ -45,11 +58,11 @@ public actor FrameFeed: ScreenSharing {
         self.sleep = sleep
     }
 
-    public func start() async throws -> AsyncStream<Data> {
+    public func start() async throws -> AsyncThrowingStream<Data, any Error> {
         try checkMayStart()
         await willShare()
         try checkMayStart()
-        let (stream, frames) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(1))
+        let (stream, frames) = AsyncThrowingStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(1))
         self.frames = frames
         loop = Task {
             while !Task.isCancelled {
@@ -80,9 +93,20 @@ public actor FrameFeed: ScreenSharing {
         if isStopped || loop != nil { throw CancellationError() }
     }
 
-    private func share(_ shot: Shot?) {
-        guard let shot, !isStopped else { return }
-        latest = shot
-        frames?.yield(shot.jpeg)
+    private func share(_ capture: Capture) {
+        guard !isStopped else { return }
+        switch capture {
+        case .shot(let shot):
+            failures = 0
+            latest = shot
+            frames?.yield(shot.jpeg)
+        // It says nothing about whether capturing works.
+        case .nothing: break
+        case .failed:
+            failures += 1
+            guard failures == Self.mostFailures else { return }
+            loop?.cancel()
+            frames?.finish(throwing: CannotCapture())
+        }
     }
 }

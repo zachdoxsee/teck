@@ -159,10 +159,16 @@ public final class RequestDesk {
                 if !parts.isWatching() { latch.stop(.button) }
             }
         }
-        for await progress in stream { onProgress(progress) }
+        // An action can still be under way at the end. It is not left to go on
+        // while the model and the sharing close, which can take seconds.
+        var cancelling: Task<Void, Never>?
+        for await progress in stream {
+            onProgress(progress)
+            if progress.isEnd, cancelling == nil { cancelling = Task { await control.cancelAll() } }
+        }
         watch.cancel()
         enter(.ending)
-        // An action can still be under way.
+        await cancelling?.value
         await control.cancelAll()
         parts.stopWatching()
     }

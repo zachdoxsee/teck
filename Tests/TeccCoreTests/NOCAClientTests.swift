@@ -62,12 +62,16 @@ private final class StubController: Sendable {
     func sent(_ path: String) -> [Request] { requests.withLock { $0.filter { $0.path == path } } }
     var actions: [Request] { sent("/actions") }
 
-    func client(cancelLimit: Duration = .seconds(5), lookLimit: Duration = .seconds(15)) -> NOCAClient {
+    func client(
+        cancelLimit: Duration = .seconds(5), lookLimit: Duration = .seconds(15),
+        isKeyboardProtected: @escaping @Sendable () async -> Bool = { false }
+    ) -> NOCAClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubProtocol.self]
         return NOCAClient(
             baseURL: url, token: "test-token", trustedCertificate: Data(),
-            session: URLSession(configuration: configuration), cancelLimit: cancelLimit, lookLimit: lookLimit
+            session: URLSession(configuration: configuration), cancelLimit: cancelLimit, lookLimit: lookLimit,
+            isKeyboardProtected: isKeyboardProtected
         )
     }
 
@@ -911,6 +915,63 @@ private func isRefused(_ outcome: ActionOutcome) -> Bool {
         let text = String(repeating: "a", count: 100)
         #expect(await client.perform(.type(text), in: try await client.look()) == .unknown)
         #expect(stub.actions.count == (path == "/actions" ? 2 : 1))
+    }
+
+    /// macOS then hides the keys from other programs, but not where they go.
+    @Test(arguments: [
+        MacAction.type("hello"), .type(String(repeating: "a", count: 100)), .setText(ref: "@e2", text: "hello"),
+        .key(["a"]), .key(["shift", "a"]), .key(["option", "a"]), .key(["space"]), .key(["cmd", "v"]),
+        .key(["Command", "V"]), .key(["cmd", "shift", "v"]), .key(["ctrl", "v"]), .key(["shift", "insert"]),
+    ])
+    func noTextIsEnteredWhileTheKeyboardIsProtected(action: MacAction) async throws {
+        let stub = StubController()
+        let client = stub.client { true }
+        let outcome = await client.perform(action, in: try await client.look())
+        #expect(outcome == .refused(
+            "Nothing was typed: a password field, or another app, is protecting the keyboard. "
+                + "The user may have to leave the password field, or that app."
+        ))
+        #expect(stub.actions.isEmpty)
+    }
+
+    @Test(arguments: [
+        MacAction.press(ref: "@e1"), .click(CGPoint(x: 5, y: 40)), .key(["tab"]), .key(["escape"]), .key(["return"]),
+        .key(["cmd", "s"]), .scroll(at: CGPoint(x: 1, y: 2), direction: .down, amount: 3),
+    ])
+    func otherActionsGoOnWhileTheKeyboardIsProtected(action: MacAction) async throws {
+        let stub = StubController()
+        let client = stub.client { true }
+        #expect(await client.perform(action, in: try await client.look()) == .done)
+    }
+
+    /// Asked last, because the focus can move during the screenshot.
+    @Test func theKeyboardIsCheckedAfterTheScreenshot() async throws {
+        let stub = StubController()
+        let client = stub.client { stub.sent("/screenshot/").count == 1 }
+        #expect(isRefused(await client.perform(.type("hello"), in: try await client.look())))
+        #expect(stub.actions.isEmpty)
+    }
+
+    @Test func theKeyboardIsCheckedBeforeEachPiece() async throws {
+        let stub = StubController()
+        let client = stub.client { stub.actions.count == 2 }
+        let text = String(repeating: "a", count: 200)
+        #expect(await client.perform(.type(text), in: try await client.look()) == .unknown)
+        #expect(stub.actions.count == 2)
+    }
+
+    /// The check itself takes a moment.
+    @Test func aStopDuringTheCheckOfTheKeyboardCounts() async throws {
+        let stub = StubController()
+        let box = Mutex<NOCAClient?>(nil)
+        let client = stub.client {
+            await box.withLock { $0 }?.cancelAll()
+            return false
+        }
+        box.withLock { $0 = client }
+        #expect(isRefused(await client.perform(.type("hello"), in: try await client.look())))
+        #expect(stub.actions.isEmpty)
+        box.withLock { $0 = nil }
     }
 
     @Test func aRefusalOfTheFirstPieceIsARefusal() async throws {

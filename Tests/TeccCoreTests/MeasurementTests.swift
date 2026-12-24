@@ -133,6 +133,8 @@ struct MeasurementTests {
             run("task-1", 2, stop: stop(20, planned: true)), run("task-1", 3, stop: stop(20, planned: true)),
             run("task-2", 2, stop: stop(300, planned: true)), run("task-3", stop: stop(20)),
             run("task-4", 2, actions: 0, stop: stop(nil, planned: true)), run("task-5"),
+            // It stopped nothing, so its time says nothing.
+            run("task-6", 2, actions: 0, stop: stop(20, planned: true)),
         ]
         #expect(MeasuredRuns(runs: runs).plannedStops == 2)
         #expect(MeasuredRuns(runs: [run("task-1")]).plannedStops == 0)

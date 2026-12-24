@@ -10,8 +10,8 @@ public struct MeasureProblem: LocalizedError {
 /// something from the screen or the service.
 public enum RunEnd: String, Codable, Sendable {
     case finished
-    case mouseMoved, doubleEscape, stopButton, connectionLost
-    case noAnswer, tooLong, tooManySteps, sharingEnded, modelFailed, couldNotStart, unknown
+    case mouseMoved, doubleEscape, stopButton, connectionLost, controllerEnded
+    case noAnswer, tooLong, tooManySteps, sharingEnded, screenNotCaptured, modelFailed, couldNotStart, unknown
     /// Written before the run begins, and replaced when it ends. It stays if
     /// Tecc was gone before that.
     case neverFinished
@@ -22,10 +22,11 @@ public enum RunEnd: String, Codable, Sendable {
         case .doubleEscape: .doubleEscape
         case .button: .stopButton
         case .connectionLost: .connectionLost
+        case .controllerEnded: .controllerEnded
         }
     }
 
-    var isStop: Bool { [.mouseMoved, .doubleEscape, .stopButton, .connectionLost].contains(self) }
+    var isStop: Bool { [.mouseMoved, .doubleEscape, .stopButton, .connectionLost, .controllerEnded].contains(self) }
 }
 
 /// What is kept of one run. It has no place for text from the screen, the
@@ -217,10 +218,12 @@ public struct MeasuredRuns: Codable, Equatable, Sendable {
         }
     }
 
-    /// In how many tasks a planned stop was timed. There should be two.
+    /// In how many tasks a planned stop was timed. There should be two. One
+    /// that came before the first action had nothing to end.
     public var plannedStops: Int {
         Set(runs.filter {
-            $0.stop?.wasPlanned == true && $0.stop?.millisecondsUntilLastActionReturnedAndAllCancelled != nil
+            $0.stop?.wasPlanned == true && ($0.actions ?? 0) > 0
+                && $0.stop?.millisecondsUntilLastActionReturnedAndAllCancelled != nil
         }.map(\.task)).count
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-public enum StopReason: Sendable, Equatable { case mouseMoved, doubleEscape, button, connectionLost }
+public enum StopReason: Sendable, Equatable { case mouseMoved, doubleEscape, button, connectionLost, controllerEnded }
 
 /// The single stopped/running state. Safe to use from any thread.
 public final class StopLatch: Sendable {
@@ -93,8 +93,8 @@ public final class StopLatch: Sendable {
 
 /// Decides when the person at the Mac has asked Tecc to stop.
 ///
-/// A `sourcePID` of 0 means hardware. Events that a program posted carry its
-/// process ID and are ignored. Times are in seconds from any steady clock.
+/// Only what the controller posted itself is ignored, see `ControllerGroup`.
+/// Times are in seconds from any steady clock.
 public struct HumanInputDetector {
     private static let mouseWindow: TimeInterval = 0.2
     private static let mouseDistance = 8.0
@@ -105,8 +105,8 @@ public struct HumanInputDetector {
 
     public init() {}
 
-    public mutating func mouse(dx: Double, dy: Double, sourcePID: Int64, at time: TimeInterval) -> StopReason? {
-        guard sourcePID == 0 else { return nil }
+    public mutating func mouse(dx: Double, dy: Double, isFromController: Bool, at time: TimeInterval) -> StopReason? {
+        guard !isFromController else { return nil }
         let distance = hypot(dx, dy)
         guard distance.isFinite else { return nil }
         // abs: if the clock jumps back, movement from "the future" is dropped too.
@@ -116,8 +116,8 @@ public struct HumanInputDetector {
     }
 
     /// Call once for each press of Escape, not for key repeats.
-    public mutating func escape(sourcePID: Int64, at time: TimeInterval) -> StopReason? {
-        guard sourcePID == 0 else { return nil }
+    public mutating func escape(isFromController: Bool, at time: TimeInterval) -> StopReason? {
+        guard !isFromController else { return nil }
         if let last = lastEscape, abs(time - last) <= Self.escapeGap {
             lastEscape = nil
             return .doubleEscape

@@ -16,6 +16,16 @@ import Testing
     #expect(s.missing.isEmpty)
 }
 
+@Test func itSaysWhereToTurnOnWhatWasDenied() {
+    let all = PermissionStatus(accessibility: false, input: false, screen: false, listening: false).help
+    #expect(all == "If macOS does not ask, or you chose Deny before, turn on Tecc in System Settings, Privacy & Security: "
+        + "Accessibility, Screen & System Audio Recording, Input Monitoring. "
+        + "If it is still listed here after that, quit and reopen Tecc.")
+    let input = PermissionStatus(accessibility: true, input: false, screen: true, listening: true).help
+    #expect(input?.contains("Privacy & Security: Accessibility. If") == true)
+    #expect(PermissionStatus(accessibility: true, input: true, screen: true, listening: true).help == nil)
+}
+
 @Test func inputMonitoringIsListedButDoesNotHoldBackATask() {
     let s = PermissionStatus(accessibility: false, input: true, screen: true, listening: false)
     #expect(s.missing == ["Accessibility", "Input Monitoring"])

@@ -43,27 +43,32 @@ public final class NOCAClient: MacControl {
     private let cancelLimit: Duration
     /// For all of `look()`. The controller forgets a look after 30 seconds.
     private let lookLimit: Duration
+    /// Whether a password field, here or in another app, has macOS keep the
+    /// keyboard to itself.
+    private let isKeyboardProtected: @Sendable () async -> Bool
     private let state = Mutex(State())
 
     /// `trustedCertificate` is the DER form of the only certificate accepted.
     public convenience init(
-        baseURL: URL, token: String, trustedCertificate: Data, session: URLSession = NOCAClient.makeSession()
+        baseURL: URL, token: String, trustedCertificate: Data, session: URLSession = NOCAClient.makeSession(),
+        isKeyboardProtected: @escaping @Sendable () async -> Bool
     ) {
         self.init(
             baseURL: baseURL, token: token, trustedCertificate: trustedCertificate,
-            session: session, cancelLimit: .seconds(5), lookLimit: .seconds(15)
+            session: session, cancelLimit: .seconds(5), lookLimit: .seconds(15), isKeyboardProtected: isKeyboardProtected
         )
     }
 
     init(
         baseURL: URL, token: String, trustedCertificate: Data, session: URLSession,
-        cancelLimit: Duration, lookLimit: Duration
+        cancelLimit: Duration, lookLimit: Duration, isKeyboardProtected: @escaping @Sendable () async -> Bool
     ) {
         self.baseURL = baseURL
         self.token = token
         self.session = session
         self.cancelLimit = cancelLimit
         self.lookLimit = lookLimit
+        self.isKeyboardProtected = isKeyboardProtected
         guardian = Guard(pinned: trustedCertificate)
     }
 
@@ -309,19 +314,23 @@ public final class NOCAClient: MacControl {
         let view = state.withLock { $0.views[screen.stateID] } ?? View(generation: -1, windowID: nil)
         if let refusal = state.withLock({ Self.refusal(for: view, in: $0) }) { return refusal }
 
+        let isText = RiskPolicy.entersText(action)
         switch action {
         case .press(let ref):
-            return await submit(["action": "press", "target": ["ref": ref]], stateID: screen.stateID, view)
+            return await submit(["action": "press", "target": ["ref": ref]], stateID: screen.stateID, view, isText: isText)
         case .setText(let ref, let text):
             guard let text = Self.typeable(text) else { return Self.controlCharacter }
-            return await submit(["action": "set_text", "target": ["ref": ref], "text": text], stateID: screen.stateID, view)
+            return await submit(
+                ["action": "set_text", "target": ["ref": ref], "text": text], stateID: screen.stateID, view, isText: isText
+            )
         case .click(let point):
             guard let target = Self.target(point) else { return .refused("That is not a point on the screen.") }
-            return await submitWithScreenshot(["action": "click", "target": target], view)
+            return await submitWithScreenshot(["action": "click", "target": target], view, isText: isText)
         case .scroll(let point, let direction, let amount):
             guard let target = Self.target(point) else { return .refused("That is not a point on the screen.") }
             return await submitWithScreenshot(
-                ["action": "scroll", "target": target, "direction": direction.rawValue, "amount": amount], view
+                ["action": "scroll", "target": target, "direction": direction.rawValue, "amount": amount], view,
+                isText: isText
             )
         case .key(let names):
             let keys = Self.controllerKeys(names)
@@ -331,7 +340,7 @@ public final class NOCAClient: MacControl {
                 keys.count == 1
                     ? ["action": "key_press", "target": focused, "key": first]
                     : ["action": "hotkey", "target": focused, "keys": keys],
-                view
+                view, isText: isText
             )
         case .type(let text):
             return await type(text, view)
@@ -348,13 +357,18 @@ public final class NOCAClient: MacControl {
             let piece = rest.prefix(Self.pieceLength)
             rest = rest.dropFirst(Self.pieceLength)
             let outcome = await submitWithScreenshot(
-                ["action": "type_text", "target": ["focused": true], "text": String(piece)], view
+                ["action": "type_text", "target": ["focused": true], "text": String(piece)], view, isText: true
             )
             if case .refused = outcome, !isFirst { return .unknown }
             guard outcome == .done else { return outcome }
         }
         return .done
     }
+
+    private static let keyboardProtected = ActionOutcome.refused(
+        "Nothing was typed: a password field, or another app, is protecting the keyboard. "
+            + "The user may have to leave the password field, or that app."
+    )
 
     private static let controlCharacter = ActionOutcome.refused("The text holds a control character.")
 
@@ -402,7 +416,7 @@ public final class NOCAClient: MacControl {
 
     /// Clicks, keys and scrolling must refer to a screenshot, which is how the
     /// controller checks that the window has not moved or been covered.
-    private func submitWithScreenshot(_ action: [String: Any], _ view: View) async -> ActionOutcome {
+    private func submitWithScreenshot(_ action: [String: Any], _ view: View, isText: Bool) async -> ActionOutcome {
         guard let windowID = view.windowID else {
             return .refused("The front window cannot be told apart from another one.")
         }
@@ -413,11 +427,11 @@ public final class NOCAClient: MacControl {
         } catch {
             return .refused((error as? Failure)?.message ?? "The front window could not be captured.")
         }
-        return await submit(action, stateID: shot.state.header.stateID, view)
+        return await submit(action, stateID: shot.state.header.stateID, view, isText: isText)
     }
 
-    /// Sends one action, once.
-    private func submit(_ action: [String: Any], stateID: String, _ view: View) async -> ActionOutcome {
+    /// Sends one action, once. `isText` if it puts text into a field.
+    private func submit(_ action: [String: Any], stateID: String, _ view: View, isText: Bool) async -> ActionOutcome {
         let body: [String: Any] = [
             "state_id": stateID, "idempotency_key": UUID().uuidString,
             "deadline_ms": Int(Self.actionDeadline * 1000), "actions": [action],
@@ -425,6 +439,10 @@ public final class NOCAClient: MacControl {
         guard let request = try? makeRequest(
             "POST", "/actions", body: body, timeout: Self.actionDeadline + Self.answerMargin
         ) else { return .refused("The action could not be written down.") }
+
+        // As late as possible, because the focus can move to a password field at
+        // any time, also between two pieces of a text.
+        if isText, await isKeyboardProtected() { return Self.keyboardProtected }
 
         // One step: after a cancelAll() has begun, nothing more gets past here,
         // and whatever got past before is counted.

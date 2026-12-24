@@ -40,13 +40,16 @@ public enum ModelEvent: Sendable, Equatable {
     case failed(String)
 }
 
+///
+/// `nonisolated(nonsending)`, so that a call goes straight from the caller to
+/// the model. With a detour, `close()` could overtake an answer sent before it.
 public protocol LiveModel: Sendable {
     /// For one consumer only. Ends at `close()`, without the events not yet delivered.
     var events: AsyncStream<ModelEvent> { get }
-    func connect() async throws
-    func send(text: String) async throws
-    func send(frame jpeg: Data) async throws
-    func send(result: String, isError: Bool, for call: ToolCall) async throws
+    nonisolated(nonsending) func connect() async throws
+    nonisolated(nonsending) func send(text: String) async throws
+    nonisolated(nonsending) func send(frame jpeg: Data) async throws
+    nonisolated(nonsending) func send(result: String, isError: Bool, for call: ToolCall) async throws
     /// Ends `events` and stops all sending at once, but may take a second to return.
-    func close() async
+    nonisolated(nonsending) func close() async
 }

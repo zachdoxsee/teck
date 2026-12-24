@@ -65,6 +65,7 @@ struct BarTextTests {
             (StopReason.mouseMoved, "Stopped, because you moved the mouse."),
             (.doubleEscape, "Stopped, because you pressed Escape twice."),
             (.button, "Stopped."), (.connectionLost, "Stopped, because the connection was lost."),
+            (.controllerEnded, "Stopped, because the part of Tecc that works the Mac ended unexpectedly."),
         ] {
             var text = BarText()
             text.willAct("Something")

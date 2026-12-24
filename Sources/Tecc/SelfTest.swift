@@ -229,7 +229,7 @@ final class SelfTest: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func isMagenta(at place: CGPoint, excluding excluded: Set<String>) async throws -> Bool {
-        guard let shot = await ScreenCapture(excluded: ExcludedApps(excluded)).capture(),
+        guard case .shot(let shot) = await ScreenCapture(excluded: ExcludedApps(excluded)).capture(),
               let image = NSBitmapImageRep(data: shot.jpeg) else { throw Problem("there was no image of the screen") }
         let frame = shot.display.frame
         guard let color = image.colorAt(

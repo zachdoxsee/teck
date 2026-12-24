@@ -93,13 +93,14 @@ final class SetupView: NSStackView {
             : "Another app uses Option-Space. Open the bar with “Tecc” in the menu bar instead."
     }
 
-    func refresh() { show(missing: Permissions.current().missing) }
-
-    func show(missing: [String]) {
-        access.stringValue = missing.isEmpty
-            ? "Tecc has all the access it needs."
-            : "Tecc is missing access:\n" + missing.map { "• \($0)" }.joined(separator: "\n")
-        request.isHidden = missing.isEmpty
+    func refresh() {
+        let status = Permissions.current()
+        access.stringValue = if let help = status.help {
+            "Tecc is missing access:\n" + status.missing.map { "• \($0)" }.joined(separator: "\n") + "\n\n" + help
+        } else {
+            "Tecc has all the access it needs."
+        }
+        request.isHidden = status.help == nil
         keyView.refresh()
     }
 

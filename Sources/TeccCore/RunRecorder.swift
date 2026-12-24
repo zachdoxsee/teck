@@ -84,6 +84,7 @@ public final class RunRecorder: Sendable {
             case .failed(TaskRunner.tooLong): state.end = .tooLong
             case .failed(TaskRunner.tooManySteps): state.end = .tooManySteps
             case .failed(TaskRunner.sharingEnded): state.end = .sharingEnded
+            case .failed(TaskRunner.screenNotCaptured): state.end = .screenNotCaptured
             case .failed: state.end = state.hasStarted ? .modelFailed : .couldNotStart
             }
             state.ended = now()
@@ -191,7 +192,11 @@ public final class RunRecorder: Sendable {
     ) -> MeasuredRun {
         state.withLock { [now] state in
             let sent = state.actions.filter(\.wasSent)
-            let openedLast = state.actions.last?.opensApp == true
+            // Only an opening still under way at the stop can have held it up.
+            var openedLast = false
+            if let last = state.actions.last, let stop = state.stop {
+                openedLast = last.opensApp && last.began <= stop.at && last.ended.map { $0 >= stop.at } != false
+            }
             let ended = state.ended ?? now()
             var stop: MeasuredRun.Stop?
             if let seen = state.stop {
@@ -318,7 +323,8 @@ public struct ObservedControl: MacControl {
     }
 }
 
-/// Reports when a session with the model has begun.
+/// Reports when a session with the model has begun. Its functions stay with their
+/// caller, so that they pass everything on in the order of the calls.
 public struct ObservedModel: LiveModel {
     private let model: any LiveModel
     private let recorder: RunRecorder
@@ -329,16 +335,16 @@ public struct ObservedModel: LiveModel {
     }
 
     public var events: AsyncStream<ModelEvent> { model.events }
-    public func connect() async throws {
+    nonisolated(nonsending) public func connect() async throws {
         try await model.connect()
         recorder.sessionBegan()
     }
-    public func send(text: String) async throws { try await model.send(text: text) }
-    public func send(frame jpeg: Data) async throws { try await model.send(frame: jpeg) }
-    public func send(result: String, isError: Bool, for call: ToolCall) async throws {
+    nonisolated(nonsending) public func send(text: String) async throws { try await model.send(text: text) }
+    nonisolated(nonsending) public func send(frame jpeg: Data) async throws { try await model.send(frame: jpeg) }
+    nonisolated(nonsending) public func send(result: String, isError: Bool, for call: ToolCall) async throws {
         try await model.send(result: result, isError: isError, for: call)
     }
-    public func close() async { await model.close() }
+    nonisolated(nonsending) public func close() async { await model.close() }
 }
 
 /// Reports which button the user pressed. `ApprovalFlow` cannot tell, because

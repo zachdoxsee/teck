@@ -1,3 +1,4 @@
+import Carbon
 import Darwin
 import Foundation
 import Security
@@ -33,6 +34,8 @@ final class ControllerProcess {
     private static let stopLimit = 2.5
 
     private let controller: URL
+    /// Kept up to date, so that others can tell the controller's input from the user's.
+    private let group: ControllerGroup
     private var launch: Launch?
     /// Controllers that are being ended in the background.
     private let endings = DispatchGroup()
@@ -45,7 +48,8 @@ final class ControllerProcess {
     var onUnexpectedEnd: (() -> Void)?
 
     /// `controller` holds NOCA and its Python, as made by controller/setup.sh.
-    init(controller: URL = ControllerProcess.installed) {
+    init(group: ControllerGroup, controller: URL = ControllerProcess.installed) {
+        self.group = group
         self.controller = controller
     }
 
@@ -133,8 +137,11 @@ final class ControllerProcess {
         }
         try process.run()
         launch.process = process
+        group.set(leader: process.processIdentifier)
         return (NOCAClient(
-            baseURL: URL(string: "https://127.0.0.1:\(port)")!, token: token, trustedCertificate: certificate.der
+            baseURL: URL(string: "https://127.0.0.1:\(port)")!, token: token, trustedCertificate: certificate.der,
+            // It may only be called on the main thread.
+            isKeyboardProtected: { await MainActor.run { IsSecureEventInputEnabled() } }
         ), process)
     }
 
@@ -147,6 +154,7 @@ final class ControllerProcess {
     }
 
     private func end(_ launch: Launch) {
+        group.set(leader: nil)
         launch.certificateStopper.stop()
         try? launch.lifeline.fileHandleForWriting.close()
         let process = launch.process, directory = launch.directory, seconds = Self.stopLimit
