@@ -16,11 +16,17 @@ final class Voice {
         access: MicrophonePermission.current, askAccess: MicrophonePermission.ask,
         makeListener: { [speech] in Listener(speech: speech) }
     ))
-    private lazy var escape = EscapeWatch { [unowned self] in silence() }
+    private lazy var escape = EscapeWatch { [unowned self] in
+        silence()
+        stop()
+    }
     private var observers: [any NSObjectProtocol] = []
 
-    /// The bar belongs to the user's words, not to the request that they ended.
-    private(set) var isListening = false
+    /// The bar belongs to the user's words, or to what came of them, and not to
+    /// the request that they ended.
+    private(set) var hasBar = false
+    private var isPreparing = false
+    private var isClosed = false
 
     init(bar: Bar, open: @escaping () -> Void, stop: @escaping () -> Void, send: @escaping (String) async -> Bool) {
         (self.bar, self.open, self.stop, self.send) = (bar, open, stop, send)
@@ -45,7 +51,7 @@ final class Voice {
     /// Neither turns the microphone on nor downloads anything.
     func prepare() { Task { await speech.prepare() } }
 
-    func press(at time: TimeInterval) { talk.press(at: time) }
+    func press(at time: TimeInterval) { if !isClosed { talk.press(at: time) } }
     func release(at time: TimeInterval) { talk.release(at: time) }
 
     func say(_ answer: String, with voice: any StreamedVoice) {
@@ -55,8 +61,23 @@ final class Voice {
 
     /// The user's words became a request, which has the bar from here on.
     func requestBegan() {
-        isListening = false
+        endSending()
+        hasBar = false
+        isPreparing = true
         hush()
+    }
+
+    /// From here on, or because it is over, the request does not need this
+    /// watch for Esc.
+    func requestIsPrepared() {
+        isPreparing = false
+        watchEscape()
+    }
+
+    /// For good, before Tecc quits.
+    func close() {
+        isClosed = true
+        silence()
     }
 
     /// Ends only the answer that is being said.
@@ -67,38 +88,48 @@ final class Voice {
 
     /// Ends listening and speaking. Nothing that was heard is sent.
     func silence() {
-        sending?.cancel()
+        endSending()
         talk.cancel()
         answers.silence()
-        if isListening {
-            isListening = false
-            bar.hide()
+        if hasBar {
+            hasBar = false
+            bar.stopped()
         }
         watchEscape()
+    }
+
+    private func endSending() {
+        sending?.cancel()
+        sending = nil
     }
 
     private func heard(_ news: TalkSession.News) {
         switch news {
         case .pressed:
-            sending?.cancel()
+            endSending()
             answers.silence()
         case .tapped:
-            isListening = false
+            hasBar = false
             open()
         case .listening:
-            isListening = true
+            hasBar = true
             // The task was still running until now, and may have answered.
             answers.silence()
             stop()
             bar.listen()
+        case .asking: stop()
         case .text(let text): bar.update { $0.hears(text) }
         case .loudness(let level): bar.model.loudness = level
-        case .problem(let text): tell(text)
+        case .problem(let text):
+            stop()
+            tell(text)
         case .said(let text):
             sending = Task { [weak self] in
                 guard let self else { return }
                 let isSent = await send(text)
                 guard !Task.isCancelled else { return }
+                sending = nil
+                watchEscape()
                 if !isSent { tell("Tecc is still ending the last request. Try again.") }
             }
         }
@@ -106,10 +137,12 @@ final class Voice {
     }
 
     private func tell(_ problem: String) {
-        isListening = false
+        hasBar = true
         bar.tell(problem)
     }
 
     /// While a request runs, Esc is watched anyway.
-    private func watchEscape() { escape.isOn = answers.isSpeaking || talk.phase != .idle }
+    private func watchEscape() {
+        escape.isOn = answers.isSpeaking || talk.phase != .idle || sending != nil || isPreparing
+    }
 }

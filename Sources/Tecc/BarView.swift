@@ -177,8 +177,8 @@ struct BarView: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        switch model.phase {
-        case .working, .givingWay, .paused:
+        let hasButtons = [.working, .givingWay, .paused].contains(model.phase)
+        if hasButtons || model.isSharing {
             HStack(spacing: 6) {
                 if model.isSharing {
                     Image(systemName: "eye.fill")
@@ -189,10 +189,9 @@ struct BarView: View {
                         .padding(.trailing, 2)
                 }
                 if model.phase == .paused { RoundButton("play.fill", "Continue", action: model.onContinue) }
-                RoundButton("stop.fill", "Stop", action: model.onStop)
+                if hasButtons { RoundButton("stop.fill", "Stop", action: model.onStop) }
             }
             .transition(.blurReplace)
-        default: EmptyView()
         }
     }
 }

@@ -15,11 +15,12 @@ actor SpeechModel {
     enum Status: Sendable { case installed, needsDownload, unavailable }
 
     enum Problem: LocalizedError {
-        case notInstalled, unavailable
+        case notInstalled, unavailable, endedEarly
         var errorDescription: String? {
             switch self {
             case .notInstalled: "Tecc needs Apple's speech model to hear you. Download it in the Tecc window."
             case .unavailable: "This Mac cannot turn speech into text. You can still type."
+            case .endedEarly: "Your Mac stopped turning speech into text. Try again, or type it."
             }
         }
     }

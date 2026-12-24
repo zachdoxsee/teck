@@ -64,7 +64,11 @@ final class Listener: Listening {
             let converter = AnalyzerInputConverter(analyzerFormat: ready.format)
             for try await piece in sound {
                 await tell(.loudness(level(of: piece)))
-                for part in try converter.convert(AVAudioPCMBuffer(copying: piece), at: nil) { if case .terminated = input.yield(part) { return try await reading.value } }
+                for part in try converter.convert(AVAudioPCMBuffer(copying: piece), at: nil) { if case .terminated = input.yield(part) {
+                    // The text ended before the sound. Half a request is worse than none.
+                    _ = try await reading.value
+                    throw SpeechModel.Problem.endedEarly
+                } }
             }
             try Task.checkCancellation()
             for part in try converter.flush() { input.yield(part) }

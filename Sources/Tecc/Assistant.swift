@@ -108,7 +108,7 @@ final class Assistant {
             setup.recorder?.apply(progress)
             show { $0.apply(progress) }
             // The only thing that Tecc ever says: the user asked for it.
-            if case .answers(let text) = progress, let speaker { voice.say(text, with: speaker) }
+            if case .answers(let text) = progress, let speaker, !latch.isStopped { voice.say(text, with: speaker) }
         }
         voice = Voice(
             bar: bar, open: { [unowned self] in open() }, stop: { [unowned self] in desk.stop(.button) },
@@ -137,17 +137,17 @@ final class Assistant {
     func close() {
         voice.silence()
         desk.stop(.button)
-        if desk.phase == .idle { bar.hide() } else { bar.stopped() }
+        bar.stopped()
     }
 
     /// While the user talks, the bar shows only that.
     private func show(_ change: (inout BarText) -> Void) {
-        if !voice.isListening { bar.update(change) }
+        if !voice.hasBar { bar.update(change) }
     }
 
     /// Returns when it is safe to quit, after a few seconds at most.
     func quit() async {
-        voice.silence()
+        voice.close()
         desk.stop(.button)
         latch.stop(.button)
         await desk.waitForEnd(atMost: .seconds(2))
@@ -167,6 +167,7 @@ final class Assistant {
             bar.update { $0.prepare() }
             bar.setRunning(true)
         case .running:
+            voice.requestIsPrepared()
             // Sent while Tecc's own window was in front: the app behind it is
             // meant. Not earlier, because a request that cannot start may need
             // something done in that window.
@@ -174,9 +175,11 @@ final class Assistant {
             cursor.show()
             followBar()
         case .ending:
+            voice.requestIsPrepared()
             cursor.hide()
             bar.setSharing(false)
         case .idle:
+            voice.requestIsPrepared()
             cursor.hide()
             runner = nil
             follower?.cancel()

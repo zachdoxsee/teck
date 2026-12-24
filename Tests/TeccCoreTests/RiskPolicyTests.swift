@@ -79,6 +79,10 @@ private let password = control("Password", role: "textbox", protected: true, foc
     "Find and Replace All", "Find and delete", "Find & Remove…", "Find duplicates; delete",
     "Don't miss out! Subscribe", "New customer? Pay here", "New order – Pay $20", "Find a flight & buy", "New order (pay)",
     "New order. Pay", "New order / buy", "New order • Buy", "New order -pay", "Find a flight and quickly buy", "New … Post",
+    // The cards of web pages join their texts.
+    "New York Times Subscribe", "New plan\nSubscribe", "New Order Buy", "New message Send", "New Payment Confirm",
+    "New message Post", "Find duplicates then delete them", "Don't wait buy today", "Don't keep or delete", "Don't  Save",
+    "Find a flight buy", "Find and Replace in Files and delete",
 ])
 func aButtonWithARiskyNameAsks(name: String) {
     for role in ["button", "menu_item", "menu_button", "checkbox", "switch"] { #expect(asks(control(name, role: role))) }
@@ -90,6 +94,7 @@ func aButtonWithARiskyNameAsks(name: String) {
     "Reply", "Reply all", "New post", "New Transfer…", "Don't Delete", "Don’t send", "Find and Replace…", "Find a post",
     "Find & Replace", "Find & Replace…", "Find and Replace", "New post-launch report",
     "Find and Replace...", "Find and Replace… ⌥⌘F", "New Post ⌘N", "Find Bob's post", "Don't Send...",
+    "Find and Replace in Files…", "Find and Replace (⌘H)", "New Post (N)", "New blog post", "New bank transfer",
     "Clear", "History", "Comments", "Add a comment",
 ])
 func aButtonWithAnotherNameIsAllowed(name: String) {

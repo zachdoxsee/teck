@@ -408,21 +408,42 @@ public struct RiskPolicy: Sendable {
         "clear history", "don't save", "move to bin",
     ].map { words($0) }
 
+    private static let thingsToMake = ["post", "transfer"]
+    private static let kindsOfThings = ["blog", "forum", "social", "job", "bank", "wire"]
+
     /// Names such as "New post" and "Don't Delete" only open something, or say
     /// what is not done. Not when more follows, as in "New order: buy now".
     private static func isHarmlessTitle(_ name: String) -> Bool {
-        let ending = #"\s*([⌃⌥⇧⌘]+\S)?\s*$"#, dots = #"\s*(…|\.\.\.)$"#
-        var name = visible(name).lowercased().replacing("’", with: "'")
-        for extra in [ending, dots] { name = name.replacingOccurrences(of: extra, with: "", options: .regularExpression) }
+        let shortcut = #"\s*(\([⌃⌥⇧⌘]*\S\)|[⌃⌥⇧⌘]+\S)?\s*$"#, dots = #"\s*(…|\.\.\.)$"#
+        var name = visible(name).lowercased().replacing("’", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
+        for extra in [shortcut, dots] { name = name.replacingOccurrences(of: extra, with: "", options: .regularExpression) }
         let all = words(name)
-        if [["find", "and", "replace"], ["find", "replace"]].contains(all) { return true }
-        // A sign can begin something else, but not one within a word.
-        let sign = #"(?<![\p{L}\p{N}])['-]|['-](?![\p{L}\p{N}])|[^\p{L}\p{M}\p{N}\s'-]"#
-        guard ["new ", "find ", "don't "].contains(where: name.hasPrefix), !name.hasPrefix("don't save"),
-              name.range(of: sign, options: .regularExpression) == nil else { return false }
-        if let and = all.firstIndex(of: "and"),
-           !matches(in: all[and...].joined(separator: " "), of: riskyNames).isEmpty { return false }
-        return !["all", "now"].contains(all.last)
+        // It opens a panel, also when it says where.
+        if [["find", "and", "replace"], ["find", "replace"]].contains(where: { title in
+            all.starts(with: title) && (all.count == title.count || all[title.count] == "in")
+                && !isRisky(all.dropFirst(title.count))
+        }) { return true }
+        // A sign or a new line can begin something else, but not a sign within a word.
+        let sign = #"[\n\r\u2028\u2029]|(?<![\p{L}\p{N}])['-]|['-](?![\p{L}\p{N}])|[^\p{L}\p{M}\p{N}\s'-]"#
+        guard name.range(of: sign, options: .regularExpression) == nil, !["all", "now"].contains(all.last),
+              all.count > 1 else { return false }
+        var rest = all.dropFirst()
+        switch all[0] {
+        case "new":
+            if kindsOfThings.contains(String(rest.first ?? "")) { rest = rest.dropFirst() }
+            if thingsToMake.contains(String(rest.first ?? "")) { rest = rest.dropFirst() }
+        case "find":
+            if let next = rest.firstIndex(where: { ["and", "or", "then"].contains($0) }), isRisky(rest[next...]) { return false }
+            rest = rest.filter { !thingsToMake.contains(String($0)) }[...]
+        // Only the word right after it is what is not done.
+        case "don" where rest.first == "t" && !all.dropFirst(2).starts(with: ["save"]): rest = rest.dropFirst(2)
+        default: return false
+        }
+        return !isRisky(rest)
+    }
+
+    private static func isRisky(_ words: ArraySlice<Substring>) -> Bool {
+        !matches(in: words.joined(separator: " "), of: riskyNames).isEmpty
     }
 
     /// Whether the name says that a press does something risky. The longer the

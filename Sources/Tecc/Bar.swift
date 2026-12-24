@@ -54,7 +54,10 @@ final class Bar {
     /// It takes the keyboard only between requests.
     func open() {
         guard panel.mayTakeKeyboard else {
-            if isEnding { opensWhenIdle = true } else { appear() }
+            if isEnding {
+                opensWhenIdle = true
+                leaving?.cancel()
+            } else { appear() }
             return
         }
         update { $0 = BarText() }
@@ -91,10 +94,11 @@ final class Bar {
         for panel in [glass, island] { panel.followMouse() }
     }
 
-    /// The user stopped the request, which may take a moment to end.
+    /// The user stopped everything. The bar goes as soon as nothing is shared
+    /// any more, which may take a request a moment.
     func stopped() {
         opensWhenIdle = false
-        if !panel.mayTakeKeyboard { update { $0 = BarText() } }
+        if panel.mayTakeKeyboard { hide() } else { update { $0 = BarText() } }
     }
 
     /// While a request runs, the bar never has the keyboard.
@@ -263,8 +267,8 @@ final class Bar {
         leaving?.cancel()
         leaving = Task { [weak self] in
             try? await Task.sleep(for: .seconds(time))
-            // Not while the mouse is on it.
-            while !Task.isCancelled, let self, self.isVisible, self.isSpeaking || (self.model.place == .island ? self.island : self.glass).isUnderMouse {
+            // Not while the mouse is on it, or while it says that Tecc sees the screen.
+            while !Task.isCancelled, let self, self.isVisible, self.isSpeaking || self.model.isSharing || (self.model.place == .island ? self.island : self.glass).isUnderMouse {
                 try? await Task.sleep(for: .milliseconds(300))
             }
             if !Task.isCancelled { self?.hide() }

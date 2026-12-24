@@ -56,6 +56,8 @@ public final class TalkSession {
         case tapped
         /// The key is held, so the user is talking.
         case listening
+        /// The key is held, but macOS asks the user first whether Tecc may listen.
+        case asking
         case text(String)
         case loudness(Double)
         /// The key was let go, and this is what the user said. It comes once.
@@ -171,6 +173,8 @@ public final class TalkSession {
         phase = .asking
         timer?.cancel()
         let turn = turn
+        onNews(.asking)
+        guard self.turn == turn else { return }
         Task {
             let isAllowed = await parts.askAccess()
             // The key was let go to answer, so there is nothing to send yet.

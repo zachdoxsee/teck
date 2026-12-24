@@ -203,6 +203,8 @@ struct TalkSessionTests {
 
         await world.hold()
         await world.until { world.asks == 1 }
+        // Whatever runs has to end now, not once the question is answered.
+        #expect(world.news.last == .asking)
         world.talk.release(at: 12)
         #expect(world.listeners.isEmpty)
         world.allows = true
