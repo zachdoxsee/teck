@@ -13,7 +13,10 @@ final class Bar {
     private let island: GlassPanel
     private(set) var text = BarText()
     private var leaving: Task<Void, Never>?
+    private var catching: Task<Void, Never>?
     private var untucking: Task<Void, Never>?
+    /// Asked for while the last request was still ending.
+    private var opensWhenIdle = false
 
     init() {
         let model = model
@@ -23,25 +26,41 @@ final class Bar {
         islandView.safeAreaRegions = []
         island = GlassPanel(content: islandView) { model.place == .island ? model.islandShape : .zero }
         island.onHover = { model.isUnderMouse = $0 }
+        displayChanges = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.placeAnew() } }
     }
+
+    private var displayChanges: (any NSObjectProtocol)?
+    isolated deinit { displayChanges.map(NotificationCenter.default.removeObserver) }
 
     private var panel: QuietPanel { glass.panel }
     var isVisible: Bool { model.place != .nowhere }
     /// Where the glass or the island is.
     var frame: CGRect { model.place == .island ? island.frame : glass.frame }
+    /// The same, with the room the island takes when it opens.
+    var roomyFrame: CGRect {
+        guard model.place == .island else { return glass.frame }
+        let now = island.frame, height = max(now.height, model.notch.height + 72), width = max(now.width, IslandView.openWidth)
+        return CGRect(x: now.midX - width / 2, y: now.maxY - height, width: width, height: height)
+    }
 
     /// Shows it on the display of the front window, or where it is already.
     /// It takes the keyboard only between requests.
     func open() {
-        guard panel.mayTakeKeyboard else { return appear() }
+        guard panel.mayTakeKeyboard else {
+            guard [.working, .givingWay, .paused].contains(text.mode) else { return opensWhenIdle = true }
+            return appear()
+        }
         update { $0 = BarText() }
         appear()
         panel.makeKey()
     }
 
     func hide() {
-        leaving?.cancel()
+        opensWhenIdle = false
         guard isVisible else { return }
+        leaving?.cancel()
         model.place = .nowhere
         giveKeyboardBack()
         clearAwayUnused()
@@ -51,9 +70,13 @@ final class Bar {
     func setRunning(_ isRunning: Bool) {
         panel.mayTakeKeyboard = !isRunning
         if isRunning {
+            opensWhenIdle = false
             giveKeyboardBack()
             appear()
             model.typed = ""
+        } else if opensWhenIdle {
+            opensWhenIdle = false
+            open()
         } else {
             leaveWhenRead()
         }
@@ -70,13 +93,20 @@ final class Bar {
         change(&text)
         (model.phase, model.text) = (text.mode, text.line)
         if text.mode != .working { model.isTucked = false }
+        // Stopped by the user: gone at once, though the request is still ending.
+        if text.mode == .asking, !panel.mayTakeKeyboard, !opensWhenIdle { hide() }
     }
 
-    /// Moves off a place, given in the coordinates of `Display`.
+    /// Moves off a place, given in the coordinates of `Display`. Call `acted()`
+    /// once the click has been sent.
     func makeWay(for target: CGRect) async {
-        glass.letClicksThrough()
-        island.letClicksThrough()
         let target = Screens.flipped(target)
+        for panel in [glass, island] { panel.letClicksThrough(panel.panel.frame.intersects(target)) }
+        catching?.cancel()
+        catching = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { self?.acted() }
+        }
         switch model.place {
         case .nowhere: return
         case .island:
@@ -100,6 +130,21 @@ final class Bar {
             try? await Task.sleep(for: .milliseconds(300))
             await panel.waitUntilShownAsIs()
         }
+    }
+
+    /// The user can click the bar again.
+    func acted() {
+        catching?.cancel()
+        for panel in [glass, island] { panel.letClicksThrough(false) }
+    }
+
+    /// A display was added, taken away or changed.
+    private func placeAnew() {
+        guard isVisible else { return }
+        let hadKeyboard = panel.isKeyWindow
+        model.place = .nowhere
+        appear()
+        if hadKeyboard { panel.makeKey() }
     }
 
     // MARK: - Coming and going
@@ -171,7 +216,7 @@ final class Bar {
         leaving = Task { [weak self] in
             try? await Task.sleep(for: .seconds(time))
             // Not while the mouse is on it.
-            while !Task.isCancelled, let self, self.isVisible, self.frame.contains(NSEvent.mouseLocation) {
+            while !Task.isCancelled, let self, self.isVisible, (self.model.place == .island ? self.island : self.glass).isUnderMouse {
                 try? await Task.sleep(for: .milliseconds(300))
             }
             if !Task.isCancelled { self?.hide() }

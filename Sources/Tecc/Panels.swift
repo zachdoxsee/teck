@@ -58,6 +58,7 @@ final class GlassPanel {
     /// The glass inside the panel, from its top left corner. Empty when there is none.
     private let shape: () -> CGRect
     private var monitors: [Any] = []
+    private var isHovered = false, letsThrough = false
     var onHover: (Bool) -> Void = { _ in }
 
     init(content: NSView, shape: @escaping () -> CGRect) {
@@ -101,15 +102,22 @@ final class GlassPanel {
     }
 
     func followMouse() {
-        let isOnGlass = panel.isVisible && frame.contains(NSEvent.mouseLocation)
-        guard panel.ignoresMouseEvents == isOnGlass else { return }
+        let isOnGlass = panel.isVisible && !letsThrough && isUnderMouse
         panel.ignoresMouseEvents = !isOnGlass
+        guard isHovered != isOnGlass else { return }
+        isHovered = isOnGlass
         onHover(isOnGlass)
     }
 
-    /// Until the mouse moves again. Otherwise a click by Tecc next to the glass
-    /// could end in the panel's empty room.
-    func letClicksThrough() { panel.ignoresMouseEvents = true }
+    /// Also at the very top of the screen, which `CGRect.contains` leaves out.
+    var isUnderMouse: Bool { NSMouseInRect(NSEvent.mouseLocation, frame, false) }
+
+    /// While Tecc clicks somewhere in the panel, whose empty room could catch
+    /// it. Not for any other click, or the user's next one on Stop would miss.
+    func letClicksThrough(_ letsThrough: Bool) {
+        self.letsThrough = letsThrough
+        followMouse()
+    }
 }
 
 /// SwiftUI in a panel that is not in front: the first click counts.

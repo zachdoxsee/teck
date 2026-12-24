@@ -31,8 +31,8 @@ final class BarModel {
         guard text.isEmpty else { return text }
         return switch phase {
         case .listening: "Listening"
-        case .working: "Working"
-        case .givingWay, .paused: "Paused"
+        case .working, .givingWay: "Working"
+        case .paused: "Paused"
         case .done: "Done"
         case .asking, .answer, .problem: ""
         }
@@ -113,7 +113,11 @@ struct BarView: View {
         .animation(reduceMotion ? Look.quick : Look.spring, value: model.phase)
         .animation(reduceMotion ? Look.quick : Look.spring, value: model.place)
         .animation(Look.quick, value: model.text)
-        .onChange(of: model.phase, initial: true) { isTyping = model.phase == .asking }
+        .onChange(of: model.phase == .asking && model.place == .bar, initial: true) { _, isAsking in
+            isTyping = isAsking
+            // The field has to be there before it can take the keyboard.
+            if isAsking { Task { isTyping = true } }
+        }
     }
 
     private var capsule: some View {
@@ -155,7 +159,7 @@ struct BarView: View {
             Text(verbatim: model.text)
                 .font(.system(size: 15))
                 .lineSpacing(2)
-                .lineLimit(5)
+                .lineLimit(7)
                 .modifier(Wrapped(width: 430))
                 .padding(.vertical, 4)
                 .transition(.blurReplace)

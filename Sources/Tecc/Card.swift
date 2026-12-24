@@ -83,16 +83,22 @@ final class CardModel {
     /// Says why a click did not count.
     var hint = ""
     var isShown = false
+    /// Whether there is more text than fits, and whether its end was seen.
+    var isLong = false
+    var wasReadToTheEnd = false
 }
 
 struct CardView: View {
     static let width = 400.0
+    private static let longest = 300.0
 
     let summary: String
     let model: CardModel
     let onAllow: (TimeInterval, [Int64]) -> Void
     let onCancel: (TimeInterval) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var hasMore: Bool { model.isLong && !model.wasReadToTheEnd }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -103,14 +109,35 @@ struct CardView: View {
                     .font(.system(size: 13.5))
                     .lineSpacing(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: Bool.self) { $0.size.height > Self.longest + 1 } action: { model.isLong = $0 }
             }
+            .onScrollGeometryChange(for: Bool.self) {
+                $0.visibleRect.maxY >= $0.contentSize.height - 8
+            } action: { _, isAtEnd in
+                if isAtEnd { model.wasReadToTheEnd = true }
+            }
+            // Fades where it goes on.
+            .mask {
+                LinearGradient(
+                    stops: [.init(color: .black, location: 0.8), .init(color: .black.opacity(hasMore ? 0.1 : 1), location: 1)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .overlay(alignment: .bottom) {
+                if hasMore {
+                    Label("More below", systemImage: "chevron.down")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        .allowsHitTesting(false).transition(.opacity)
+                }
+            }
+            .animation(Look.quick, value: hasMore)
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicatorsFlash(onAppear: true)
-            .frame(maxHeight: 150)
+            .frame(maxHeight: Self.longest)
             .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Text(model.hint).font(.system(size: 11)).foregroundStyle(.secondary)
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                 Press(title: "Cancel", isMain: false) { pressed, _ in onCancel(pressed) }.fixedSize()
                 Press(title: "Allow", isMain: true, onPress: onAllow).fixedSize()
             }
@@ -156,7 +183,10 @@ final class Card: ApprovalCard {
             return problem == nil
         }
         let view = QuietHostingView(rootView: CardView(summary: summary, model: model, onAllow: { pressed, sources in
-            if counts(pressed, sources) { answer(true) }
+            guard counts(pressed, sources) else { return }
+            // Nobody can allow what they have not seen.
+            if model.isLong, !model.wasReadToTheEnd { return model.hint = "Scroll down to read all of it first." }
+            answer(true)
         }, onCancel: { pressed in
             if counts(pressed, nil) { answer(false) }
         }))
@@ -165,13 +195,14 @@ final class Card: ApprovalCard {
             CGRect(origin: .zero, size: room).insetBy(dx: Look.margin, dy: Look.margin)
         }
         guard let area = Screens.frontArea else { return false }
+        let around = bar.roomyFrame
         // Next to the bar if there is room, and never over its Stop button.
-        let size = glass.frame.size, x = bar.frame.midX - size.width / 2
-        let near = [bar.frame.maxY + 14, bar.frame.minY - 14 - size.height].map { CGPoint(x: x, y: $0) }
+        let size = glass.frame.size, x = around.midX - size.width / 2
+        let near = [around.maxY + 14, around.minY - 14 - size.height].map { CGPoint(x: x, y: $0) }
             .first { area.contains(CGRect(origin: $0, size: size)) }
         glass.place(BarPlacement.origin(
             for: size, in: area, current: bar.isVisible ? near : nil,
-            avoiding: bar.isVisible ? bar.frame : nil
+            avoiding: bar.isVisible ? around : nil
         ))
         glass.panel.orderFrontRegardless()
         glass.followMouse()

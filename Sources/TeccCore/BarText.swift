@@ -41,7 +41,13 @@ public struct BarText: Sendable, Equatable {
     }
 
     /// The user moved the mouse, or took over.
-    public mutating func gaveWay(isPaused: Bool) { (mode, line) = (isPaused ? .paused : .givingWay, "") }
+    public mutating func gaveWay(isPaused: Bool) {
+        // Moving the mouse is nothing to tell the user about.
+        if isPaused { (mode, line) = (.paused, "") } else { mode = .givingWay }
+    }
+
+    /// The words that Tecc has heard so far.
+    public mutating func hears(_ words: String) { (mode, line) = (.listening, words) }
 
     public mutating func goesOn() { (mode, line) = (.working, "") }
 
@@ -51,38 +57,26 @@ public struct BarText: Sendable, Equatable {
         // Shown at the end. In between, what Tecc does says more.
         case .says(let text):
             // Kept longer than shown, because cleaning can make it shorter.
-            said = String((said + text).suffix(4 * Self.longest))
+            said = String((said + text).prefix(8 * Self.longest))
         // The gate tells it better, just before each action.
         case .doing, .needsAllow: break
         // This does not go through the gate.
         case .opening(let app): willAct("Opening \(app)")
         case .finished:
-            line = ApprovalText.cleaned(said, limit: 4 * Self.longest).map(Self.end) ?? ""
+            line = ApprovalText.cleaned(said, limit: 4 * Self.longest).map { Self.start(of: $0, limit: Self.longestAnswer) } ?? ""
             mode = line.isEmpty ? .done : .answer
         case .failed(let why): (mode, line) = (.problem, Self.start(of: why))
-        case .stopped(let reason):
-            line = Self.words(for: reason) ?? ""
-            mode = line.isEmpty ? .asking : .problem
+        // The user did that, and knows it.
+        case .stopped: (mode, line) = (.asking, "")
         }
     }
 
-    private static func end(of text: String) -> String {
-        text.count > longest ? "…" + text.suffix(longest - 1) : text
-    }
+    private static let longestAnswer = 380
 
     /// Quotation marks stay, unlike in names, since Tecc wrote them.
-    private static func start(of text: String) -> String {
+    private static func start(of text: String, limit: Int = longest) -> String {
         let shown = text.unicodeScalars.filter { $0.properties.generalCategory != .format }
         let line = String(String.UnicodeScalarView(shown)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return line.count > longest ? line.prefix(longest - 1) + "…" : line
-    }
-
-    /// Nil when the user stopped it: they know that already.
-    private static func words(for reason: StopReason) -> String? {
-        switch reason {
-        case .mouseMoved, .escape, .button, .pausedTooLong: nil
-        case .connectionLost: "The connection was lost."
-        case .controllerEnded: "The part of Tecc that works the Mac ended unexpectedly."
-        }
+        return line.count > limit ? line.prefix(limit - 1) + "…" : line
     }
 }

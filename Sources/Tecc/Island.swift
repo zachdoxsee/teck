@@ -6,6 +6,7 @@ import TeccCore
 struct IslandView: View {
     /// Room for the shadow and the widest content.
     static let size = CGSize(width: 560, height: 260)
+    static let openWidth = 380.0
     private static let wing = 42.0
 
     let model: BarModel
@@ -51,10 +52,19 @@ struct IslandView: View {
         }
         .opacity(isShown ? 1 : 0)
         // Exactly behind the camera when there is nothing to show.
-        .frame(width: isOpen ? 380 : isShown ? model.notch.width + 2 * Self.wing : model.notch.width)
+        .frame(width: isOpen ? Self.openWidth : isShown ? model.notch.width + 2 * Self.wing : model.notch.width)
         .fixedSize(horizontal: false, vertical: true)
         .background { ground }
         .clipShape(outline)
+        // Closed, it shows only an orb, and Stop cannot be reached.
+        .overlay {
+            Color.clear.allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityLabel("Tecc")
+                .accessibilityValue(model.words)
+                .accessibilityAction(named: "Stop") { model.onStop() }
+                .accessibilityHidden(isOpen || !isShown)
+        }
         .shadow(color: .black.opacity(isOpen ? 0.35 : 0), radius: 18, y: 8)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.islandShape = $0 }
         .frame(width: Self.size.width, height: Self.size.height, alignment: .top)

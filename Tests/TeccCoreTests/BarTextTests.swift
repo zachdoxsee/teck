@@ -50,14 +50,15 @@ struct BarTextTests {
         #expect(!text.line.contains("\n"))
         for number in 0..<500 { text.apply(.says("word\(number)\n\n\n")) }
         text.apply(.finished)
-        #expect(text.line.count <= BarText.longest)
-        #expect(text.line.hasPrefix("…"))
-        #expect(text.line.hasSuffix("word499"))
+        // An answer has more room, and its beginning says the most.
+        #expect(text.line.count <= 380)
+        #expect(text.line.hasPrefix("word0 word1"))
+        #expect(text.line.hasSuffix("…"))
         #expect(!text.line.contains("\n"))
     }
 
     /// The user knows why, and a message about it only gets in the way.
-    @Test(arguments: [StopReason.mouseMoved, .escape, .button])
+    @Test(arguments: [StopReason.escape, .button, .pausedTooLong])
     func whatTheUserStoppedNeedsNoWords(_ reason: StopReason) {
         var text = BarText()
         text.willAct("Something")
@@ -66,12 +67,12 @@ struct BarTextTests {
         #expect(text.line == "")
     }
 
-    @Test(arguments: [StopReason.connectionLost, .controllerEnded])
-    func anEndThatNobodyWantedIsExplained(_ reason: StopReason) {
+    @Test func aMovedMouseChangesNoWords() {
         var text = BarText()
-        text.apply(.stopped(reason))
-        #expect(text.mode == .problem)
-        #expect(!text.line.isEmpty)
+        text.willAct("Click “Reply”")
+        text.gaveWay(isPaused: false)
+        #expect(text.mode == .givingWay)
+        #expect(text.line == "Click “Reply”")
     }
 
     @Test func aFailureIsShown() {
