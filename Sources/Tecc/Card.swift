@@ -90,7 +90,7 @@ final class CardModel {
 
 struct CardView: View {
     static let width = 400.0
-    private static let longest = 300.0
+    private nonisolated static let longest = 300.0
 
     let summary: String
     let model: CardModel
@@ -112,7 +112,8 @@ struct CardView: View {
                     .onGeometryChange(for: Bool.self) { $0.size.height > Self.longest + 1 } action: { model.isLong = $0 }
             }
             .onScrollGeometryChange(for: Bool.self) {
-                $0.visibleRect.maxY >= $0.contentSize.height - 8
+                // Empty before the text is laid out, which is not the end of it.
+                $0.contentSize.height > 0 && $0.containerSize.height > 0 && $0.visibleRect.maxY >= $0.contentSize.height - 8
             } action: { _, isAtEnd in
                 if isAtEnd { model.wasReadToTheEnd = true }
             }

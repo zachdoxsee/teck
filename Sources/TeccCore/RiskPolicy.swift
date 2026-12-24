@@ -213,14 +213,14 @@ public struct RiskPolicy: Sendable {
     }
 
     /// The risky button that Return may press although it is not selected. In a
-    /// text area it only does so in a question over it. "Don't Save" is never
-    /// the default, as Return saves there.
+    /// text area it only does so in a question over it. "Don't Save" is hardly
+    /// ever the default, as Return saves there.
     private static func defaultButton(in state: ScreenState, selected: [Control]) -> Control? {
         if !selected.isEmpty, selected.allSatisfy({ $0.role == "textarea" }),
            !state.controls.contains(where: { ["sheet", "dialog"].contains($0.role) }) { return nil }
         return state.controls.first {
             $0.enabled && $0.role == "button" && hasRiskyName($0, among: [])
-                && matches(in: $0.name, of: riskyNames) != [words("don't save")]
+                && ($0.isDefault || matches(in: $0.name, of: riskyNames) != [words("don't save")])
         }
     }
 
@@ -419,13 +419,18 @@ public struct RiskPolicy: Sendable {
     /// Names such as "New post" and "Don't Delete" only open something, or say
     /// what is not done. Not when more follows, as in "New order: buy now".
     private static func isHarmlessTitle(_ name: String) -> Bool {
-        let name = name.lowercased().replacing("’", with: "'")
-        if ["find and ", "find & "].contains(where: name.hasPrefix) {
-            return ["find and replace", "find & replace"].contains { name == $0 || name == $0 + "…" }
-        }
+        let ending = #"\s*([⌃⌥⇧⌘]+\S)?\s*$"#, dots = #"\s*(…|\.\.\.)$"#
+        var name = visible(name).lowercased().replacing("’", with: "'")
+        for extra in [ending, dots] { name = name.replacingOccurrences(of: extra, with: "", options: .regularExpression) }
+        let all = words(name)
+        if [["find", "and", "replace"], ["find", "replace"]].contains(all) { return true }
+        // A sign can begin something else, but not one within a word.
+        let sign = #"(?<![\p{L}\p{N}])['-]|['-](?![\p{L}\p{N}])|[^\p{L}\p{M}\p{N}\s'-]"#
         guard ["new ", "find ", "don't "].contains(where: name.hasPrefix), !name.hasPrefix("don't save"),
-              !name.contains(where: { ":;,|·—".contains($0) }), !name.contains(" - ") else { return false }
-        return !["all", "now"].contains(words(visible(name)).last)
+              name.range(of: sign, options: .regularExpression) == nil else { return false }
+        if let and = all.firstIndex(of: "and"),
+           !matches(in: all[and...].joined(separator: " "), of: riskyNames).isEmpty { return false }
+        return !["all", "now"].contains(all.last)
     }
 
     /// Whether the name says that a press does something risky. The longer the

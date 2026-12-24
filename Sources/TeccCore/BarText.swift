@@ -67,6 +67,8 @@ public struct BarText: Sendable, Equatable {
             mode = line.isEmpty ? .done : .answer
         case .failed(let why): (mode, line) = (.problem, Self.start(of: why))
         // The user did that, and knows it.
+        case .stopped(.connectionLost): (mode, line) = (.problem, "The connection was lost, so Tecc stopped halfway.")
+        case .stopped(.controllerEnded): (mode, line) = (.problem, "A part of Tecc closed, so it stopped halfway.")
         case .stopped: (mode, line) = (.asking, "")
         }
     }

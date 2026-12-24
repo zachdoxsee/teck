@@ -170,3 +170,15 @@ private let returns = [
         #expect(judge(.key(["return"]), in: checkout, []) == .ask(reason: "Return on a payment page in Safari can buy something."))
     }
 }
+
+@Test func dontSaveAsksOnceItIsKnownToBeTheDefault() {
+    let place = Place(bundleID: "com.apple.TextEdit", app: "TextEdit")
+    for isDefault in [false, true] {
+        let button = Control(
+            ref: "1", role: "button", name: "Don't Save", actions: [], bounds: nil, protected: false, enabled: true,
+            focused: false, isDefault: isDefault)
+        let verdict = judge(.key(["return"]), in: place, [Control(
+            ref: "2", role: "sheet", name: "", actions: [], bounds: nil, protected: false, enabled: true, focused: false), button])
+        #expect((verdict != .allow) == isDefault)
+    }
+}

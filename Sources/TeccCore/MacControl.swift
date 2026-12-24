@@ -7,10 +7,12 @@ public struct Control: Sendable, Equatable {
     public let bounds: CGRect?
     /// True for password fields.
     public let protected: Bool, enabled: Bool, focused: Bool
+    /// Known to be the button that Return presses. False also when unknown.
+    public let isDefault: Bool
 
     public init(
         ref: String, role: String, name: String, actions: Set<String>,
-        bounds: CGRect?, protected: Bool, enabled: Bool, focused: Bool
+        bounds: CGRect?, protected: Bool, enabled: Bool, focused: Bool, isDefault: Bool = false
     ) {
         self.ref = ref
         self.role = role
@@ -20,6 +22,7 @@ public struct Control: Sendable, Equatable {
         self.protected = protected
         self.enabled = enabled
         self.focused = focused
+        self.isDefault = isDefault
     }
 }
 

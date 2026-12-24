@@ -109,7 +109,7 @@ struct BarView: View {
             }
         }
         .padding(Look.margin)
-        .frame(width: 560 + 2 * Look.margin, height: 150 + 2 * Look.margin)
+        .frame(width: 560 + 2 * Look.margin, height: 190 + 2 * Look.margin)
         .animation(reduceMotion ? Look.quick : Look.spring, value: model.phase)
         .animation(reduceMotion ? Look.quick : Look.spring, value: model.place)
         .animation(Look.quick, value: model.text)

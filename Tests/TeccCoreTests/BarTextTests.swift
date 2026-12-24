@@ -67,6 +67,15 @@ struct BarTextTests {
         #expect(text.line == "")
     }
 
+    /// Half a task is done then, which nobody could tell otherwise.
+    @Test(arguments: [StopReason.connectionLost, .controllerEnded])
+    func whatStoppedByItselfIsTold(_ reason: StopReason) {
+        var text = BarText()
+        text.willAct("Something")
+        text.apply(.stopped(reason))
+        #expect(text.mode == .problem && text.line.contains("halfway"))
+    }
+
     @Test func aMovedMouseChangesNoWords() {
         var text = BarText()
         text.willAct("Click “Reply”")

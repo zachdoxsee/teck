@@ -15,10 +15,13 @@ final class Bar {
     /// Its text stays for as long as Tecc says it.
     var isSpeaking = false
     private var leaving: Task<Void, Never>?
+    private var clearing: Task<Void, Never>?
     private var catching: Task<Void, Never>?
     private var untucking: Task<Void, Never>?
     /// Asked for while the last request was still ending.
     private var opensWhenIdle = false
+    /// The request is over, but not everything it used is closed yet.
+    private var isEnding = false
 
     init() {
         let model = model
@@ -51,8 +54,8 @@ final class Bar {
     /// It takes the keyboard only between requests.
     func open() {
         guard panel.mayTakeKeyboard else {
-            guard [.working, .givingWay, .paused].contains(text.mode) else { return opensWhenIdle = true }
-            return appear()
+            if isEnding { opensWhenIdle = true } else { appear() }
+            return
         }
         update { $0 = BarText() }
         appear()
@@ -82,11 +85,19 @@ final class Bar {
         model.place = .nowhere
         giveKeyboardBack()
         clearAwayUnused()
+        // What was under it can be clicked at once.
+        for panel in [glass, island] { panel.followMouse() }
+    }
+
+    /// The user stopped the request, which may take a moment to end.
+    func stopped() {
+        if !panel.mayTakeKeyboard, !isEnding { update { $0 = BarText() } }
     }
 
     /// While a request runs, the bar never has the keyboard.
     func setRunning(_ isRunning: Bool) {
         panel.mayTakeKeyboard = !isRunning
+        isEnding = false
         if isRunning {
             opensWhenIdle = false
             giveKeyboardBack()
@@ -105,14 +116,27 @@ final class Bar {
         // Drawn now, not after the first image has left.
         panel.displayIfNeeded()
         island.panel.displayIfNeeded()
+        if !isSharing { leaveIfStopped() }
     }
 
     func update(_ change: (inout BarText) -> Void) {
-        change(&text)
-        (model.phase, model.text) = (text.mode, text.line)
+        var next = text
+        change(&next)
+        let isOver = [.asking, .answer, .done, .problem].contains(next.mode)
+        // What still comes from a request that is over says nothing new.
+        guard !isEnding || isOver || next.mode == .listening else { return }
+        text = next
+        if isOver, !panel.mayTakeKeyboard { isEnding = true }
         if text.mode != .working { model.isTucked = false }
-        // Stopped by the user: gone at once, though the request is still ending.
-        if text.mode == .asking, !panel.mayTakeKeyboard, !opensWhenIdle { hide() }
+        if isEnding, text.mode == .asking { return leaveIfStopped() }
+        (model.phase, model.text) = (text.mode, text.line)
+    }
+
+    /// Stopped by the user: gone at once, or as soon as nothing is shared any
+    /// more, so that the sign for it stays true.
+    private func leaveIfStopped() {
+        guard isEnding, text.mode == .asking else { return }
+        if model.isSharing { model.phase = .givingWay } else if !opensWhenIdle { hide() }
     }
 
     /// Moves off a place, given in the coordinates of `Display`. Call `acted()`
@@ -163,6 +187,7 @@ final class Bar {
         model.place = .nowhere
         appear()
         if hadKeyboard { panel.makeKey() }
+        if panel.mayTakeKeyboard, text.mode != .asking { leaveWhenRead() }
     }
 
     // MARK: - Coming and going
@@ -201,7 +226,8 @@ final class Bar {
 
     /// Takes away what is not in use, once it has faded.
     private func clearAwayUnused() {
-        leaving = Task { [weak self] in
+        clearing?.cancel()
+        clearing = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, let self else { return }
             if model.place != .bar { panel.orderOut(nil) }
@@ -222,11 +248,12 @@ final class Bar {
 
     /// After a request nobody should have to close anything.
     private func leaveWhenRead() {
+        guard isVisible else { return }
         let time: Double
         switch text.mode {
         case .done: time = 1.4
         // About how long it takes to read.
-        case .answer, .problem: time = min(max(4, Double(text.line.count) / 14), 16)
+        case .answer, .problem: time = min(max(4, Double(text.line.count) / 14), 28)
         case .asking where !panel.isKeyWindow: time = 0
         default: return
         }

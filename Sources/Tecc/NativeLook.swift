@@ -112,9 +112,10 @@ struct NativeLook: ScreenReader {
                 return Self.empty(pid, title: window?.windowTitle ?? "")
             }
             var first = [window].compactMap { $0 }.filter { ["sheet", "dialog"].contains($0.roleName) }
-            first += [window?.node(kAXDefaultButtonAttribute)].compactMap { $0 }.filter { $0 != focus }
+            let standard = window?.node(kAXDefaultButtonAttribute)
+            first += [standard].compactMap { $0 }.filter { $0 != focus }
             return try Self.state(
-                pid, title: (window ?? focus).windowTitle ?? "", first: first, target: focus, focus: focus,
+                pid, title: (window ?? focus).windowTitle ?? "", first: first, target: focus, focus: focus, standard: standard,
                 isComplete: !focus.isWindow
             )
         }
@@ -125,8 +126,9 @@ struct NativeLook: ScreenReader {
     /// - Parameters:
     ///   - first: what else counts, parents before children.
     ///   - target: goes last.
+    ///   - standard: the button that Return presses.
     private static func state(
-        _ pid: pid_t, title: String, first: [Node], target: Node, focus: Node?, isComplete: Bool
+        _ pid: pid_t, title: String, first: [Node], target: Node, focus: Node?, standard: Node? = nil, isComplete: Bool
     ) throws -> ScreenState {
         var nodes = first
         func add(_ node: Node) { if node != target, !nodes.contains(node) { nodes.append(node) } }
@@ -134,7 +136,7 @@ struct NativeLook: ScreenReader {
         for node in first + [target] where node.isPressable && node.name.isEmpty { node.inside.forEach(add) }
         if let focus { add(focus) }
         nodes.append(target)
-        let controls = nodes.enumerated().map { $1.control(ref: "n\($0)", isFocused: $1 == focus) }
+        let controls = nodes.enumerated().map { $1.control(ref: "n\($0)", isFocused: $1 == focus, isDefault: $1 == standard) }
         // A missing button would not show.
         if target.budget.isSpent { throw Incomplete() }
         return ScreenState(
@@ -270,14 +272,14 @@ private struct Node: Equatable {
         return text(kAXHelpAttribute)
     }
 
-    func control(ref: String, isFocused: Bool) -> Control {
+    func control(ref: String, isFocused: Bool, isDefault: Bool) -> Control {
         var actions: Set<String> = canPress ? ["press"] : []
         let takesText = ["AXTextField", "AXTextArea", "AXComboBox", "AXWebArea"].contains(role)
         if takesText, isSettable(kAXValueAttribute) || isSettable(kAXSelectedTextAttribute) { actions.insert("set_text") }
         return Control(
             ref: ref, role: roleName, name: String(name.prefix(300)), actions: actions,
             bounds: frame, protected: [role, subrole].contains(kAXSecureTextFieldSubrole),
-            enabled: value(kAXEnabledAttribute) as? Bool ?? true, focused: isFocused
+            enabled: value(kAXEnabledAttribute) as? Bool ?? true, focused: isFocused, isDefault: isDefault
         )
     }
 
