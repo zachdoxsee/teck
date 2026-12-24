@@ -17,9 +17,9 @@ struct IslandView: View {
     private var isOpen: Bool {
         guard isShown else { return false }
         switch model.phase {
-        case .answer, .problem, .paused: return true
+        case .answer, .problem, .paused, .listening: return true
         case .working, .givingWay: return model.isUnderMouse
-        case .asking, .listening, .done: return false
+        case .asking, .done: return false
         }
     }
 

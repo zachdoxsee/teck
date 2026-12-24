@@ -12,6 +12,8 @@ final class Bar {
     private let glass: GlassPanel
     private let island: GlassPanel
     private(set) var text = BarText()
+    /// Its text stays for as long as Tecc says it.
+    var isSpeaking = false
     private var leaving: Task<Void, Never>?
     private var catching: Task<Void, Never>?
     private var untucking: Task<Void, Never>?
@@ -55,6 +57,22 @@ final class Bar {
         update { $0 = BarText() }
         appear()
         panel.makeKey()
+    }
+
+    /// Shows that Tecc hears the user, who may be typing in another app: it
+    /// never takes the keyboard.
+    func listen() {
+        opensWhenIdle = false
+        model.loudness = 0
+        update { $0.hears("") }
+        appear()
+    }
+
+    /// Something went wrong before there was a request.
+    func tell(_ problem: String) {
+        update { $0.apply(.failed(problem)) }
+        appear()
+        leaveWhenRead()
     }
 
     func hide() {
@@ -216,7 +234,7 @@ final class Bar {
         leaving = Task { [weak self] in
             try? await Task.sleep(for: .seconds(time))
             // Not while the mouse is on it.
-            while !Task.isCancelled, let self, self.isVisible, (self.model.place == .island ? self.island : self.glass).isUnderMouse {
+            while !Task.isCancelled, let self, self.isVisible, self.isSpeaking || (self.model.place == .island ? self.island : self.glass).isUnderMouse {
                 try? await Task.sleep(for: .milliseconds(300))
             }
             if !Task.isCancelled { self?.hide() }
