@@ -5,6 +5,8 @@ public struct BarText: Sendable, Equatable {
 
     public enum Mode: Sendable, Equatable {
         case asking, listening, working
+        /// The microphone stays on, and nobody is talking.
+        case ready
         /// The user has the mouse for a moment, and Tecc goes on by itself.
         case givingWay
         /// The user took over, and has to say when Tecc goes on.
@@ -55,6 +57,8 @@ public struct BarText: Sendable, Equatable {
 
     /// The words that Tecc has heard so far.
     public mutating func hears(_ words: String) { (mode, line) = (.listening, words) }
+
+    public mutating func waitsForWords() { (mode, line) = (.ready, "") }
 
     /// Gone again in a moment, so it is no more than a hint.
     public mutating func heardNothing() { (mode, line) = (.unheard, "") }

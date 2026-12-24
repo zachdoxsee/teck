@@ -114,6 +114,7 @@ final class Assistant {
         }
         voice = Voice(
             bar: bar, open: { [unowned self] in open() }, stop: { [unowned self] in desk.stop(.button) },
+            isBusy: { [unowned self] in desk.phase != .idle },
             send: { [unowned self] text in
                 await desk.waitForEnd(atMost: .seconds(5))
                 return !Task.isCancelled && desk.send(text)
@@ -126,8 +127,21 @@ final class Assistant {
         bar.model.onSend = { [unowned self] in desk.send($0) }
         bar.model.onStop = { [unowned self] in close() }
         bar.model.onClose = { [unowned self] in close() }
+        bar.model.onMicrophone = { [unowned self] in keepMicrophoneOn(!voice.staysOn) }
+        voice.onGivingUp = { [unowned self] in keepMicrophoneOn(false) }
         bar.setRunning(false)
     }
+
+    /// Tecc remembers it, also after it was quit.
+    private func keepMicrophoneOn(_ staysOn: Bool) {
+        UserDefaults.standard.set(staysOn, forKey: Self.microphoneSetting)
+        voice.keepOn(staysOn)
+    }
+
+    /// For the app itself: the tests and measurements never listen.
+    func restoreMicrophone() { voice.keepOn(UserDefaults.standard.bool(forKey: Self.microphoneSetting)) }
+
+    private static let microphoneSetting = "microphoneStaysOn"
 
     func open() {
         voice.hush()

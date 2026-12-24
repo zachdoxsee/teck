@@ -10,6 +10,7 @@ final class BarModel {
     /// From 0 to 1, while listening.
     var loudness = 0.0
     var isSharing = false
+    var keepsMicrophoneOn = false
     var place = Place.nowhere
     /// Where the glass and the island are inside their panels, with y downwards.
     var shape = CGRect.zero
@@ -23,6 +24,7 @@ final class BarModel {
     @ObservationIgnored var onStop: () -> Void = {}
     @ObservationIgnored var onContinue: () -> Void = {}
     @ObservationIgnored var onClose: () -> Void = {}
+    @ObservationIgnored var onMicrophone: () -> Void = {}
 
     enum Place { case nowhere, bar, island }
 
@@ -31,6 +33,7 @@ final class BarModel {
         guard text.isEmpty else { return text }
         return switch phase {
         case .listening: "Listening"
+        case .ready: "Just talk"
         case .working, .givingWay: "Working"
         case .paused: "Paused"
         case .done: "Done"
@@ -139,8 +142,8 @@ struct BarView: View {
 
     private var trailingRoom: Double {
         switch model.phase {
-        case .working, .givingWay, .paused: 9
-        default: 20
+        case .listening, .done, .unheard: 20
+        default: 9
         }
     }
 
@@ -179,7 +182,8 @@ struct BarView: View {
 
     @ViewBuilder private var trailing: some View {
         let hasButtons = [.working, .givingWay, .paused].contains(model.phase)
-        if hasButtons || model.isSharing {
+        let canClose = [.answer, .problem].contains(model.phase), hasMicrophone = [.asking, .ready].contains(model.phase)
+        if hasButtons || canClose || hasMicrophone || model.isSharing {
             HStack(spacing: 6) {
                 if model.isSharing {
                     Image(systemName: "eye.fill")
@@ -191,19 +195,37 @@ struct BarView: View {
                 }
                 if model.phase == .paused { RoundButton("play.fill", "Continue", action: model.onContinue) }
                 if hasButtons { RoundButton("stop.fill", "Stop", action: model.onStop) }
+                if canClose { RoundButton("xmark", "Close", action: model.onClose) }
+                if hasMicrophone { MicrophoneButton(model: model) }
             }
+            // Level with the first line.
+            .padding(.top, canClose ? -5 : 0)
             .transition(.blurReplace)
         }
     }
 }
 
+/// Keeps the microphone on, so that nobody has to hold a key to talk.
+struct MicrophoneButton: View {
+    let model: BarModel
+
+    var body: some View {
+        RoundButton(
+            model.keepsMicrophoneOn ? "mic.fill" : "mic",
+            model.keepsMicrophoneOn ? "Turn the microphone off" : "Keep the microphone on",
+            isOn: model.keepsMicrophoneOn, action: model.onMicrophone
+        )
+    }
+}
+
 struct RoundButton: View {
     let symbol, name: String
+    let isOn: Bool
     let action: () -> Void
     @State private var isOver = false
 
-    init(_ symbol: String, _ name: String, action: @escaping () -> Void) {
-        (self.symbol, self.name, self.action) = (symbol, name, action)
+    init(_ symbol: String, _ name: String, isOn: Bool = false, action: @escaping () -> Void) {
+        (self.symbol, self.name, self.isOn, self.action) = (symbol, name, isOn, action)
     }
 
     var body: some View {
@@ -211,7 +233,8 @@ struct RoundButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .bold))
                 .frame(width: 32, height: 32)
-                .background(.primary.opacity(isOver ? 0.16 : 0.08), in: .circle)
+                .foregroundStyle(isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .background(isOn ? Look.violet.opacity(isOver ? 0.8 : 1) : .primary.opacity(isOver ? 0.16 : 0.08), in: .circle)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)

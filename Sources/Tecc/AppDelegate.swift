@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.center()
         self.window = window
         showWindow()
+        assistant.restoreMicrophone()
     }
 
     func windowWillClose(_ notification: Notification) { setupView.clearKey() }
@@ -94,7 +95,7 @@ final class SetupView: NSStackView {
 
     func showHotKey(isWorking: Bool) {
         hotKey.stringValue = isWorking
-            ? "Press Option-Space in any app and type what Tecc should do, or hold it and say it."
+            ? "Press Option-Space in any app and type what Tecc should do, or hold it and say it. The microphone button in the bar keeps listening without the key."
             : "Another app uses Option-Space. Open the bar with “Tecc” in the menu bar instead."
     }
 

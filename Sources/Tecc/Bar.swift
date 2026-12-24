@@ -14,6 +14,8 @@ final class Bar {
     private(set) var text = BarText()
     /// Its text stays for as long as Tecc says it.
     var isSpeaking = false
+    /// It waits for the user's words now, so the microphone may go on.
+    var onRest: () -> Void = {}
     private var leaving: Task<Void, Never>?
     private var clearing: Task<Void, Never>?
     private var catching: Task<Void, Never>?
@@ -41,6 +43,7 @@ final class Bar {
 
     private var panel: QuietPanel { glass.panel }
     var isVisible: Bool { model.place != .nowhere }
+    var isForTyping: Bool { model.place == .bar && text.mode == .asking }
     /// Where the glass or the island is.
     var frame: CGRect { model.place == .island ? island.frame : glass.frame }
     /// The same, with the room the island takes when it opens.
@@ -92,6 +95,7 @@ final class Bar {
 
     func hide() {
         opensWhenIdle = false
+        if model.keepsMicrophoneOn, panel.mayTakeKeyboard { return rest() }
         guard isVisible else { return }
         leaving?.cancel()
         model.place = .nowhere
@@ -99,6 +103,21 @@ final class Bar {
         clearAwayUnused()
         // What was under it can be clicked at once.
         for panel in [glass, island] { panel.followMouse() }
+    }
+
+    /// The microphone stays on: a small light has to say so all the time.
+    private func rest() {
+        leaving?.cancel()
+        giveKeyboardBack()
+        update { $0.waitsForWords() }
+        appear()
+        onRest()
+    }
+
+    func keepsMicrophoneOn(_ staysOn: Bool) {
+        model.keepsMicrophoneOn = staysOn
+        // Whatever else is shown goes by itself. Its button closes the bar.
+        if panel.mayTakeKeyboard, !isVisible || [.asking, .ready].contains(text.mode) { hide() }
     }
 
     /// The user stopped everything. The bar goes as soon as nothing is shared
@@ -124,7 +143,7 @@ final class Bar {
             opensWhenIdle = false
             open()
         } else {
-            leaveWhenRead()
+            if model.keepsMicrophoneOn, !isVisible { rest() } else { leaveWhenRead() }
         }
     }
 
@@ -212,10 +231,12 @@ final class Bar {
     private func appear() {
         leaving?.cancel()
         let screen = Screens.frontScreen
+        // Only typing needs the bar when the microphone stays on.
+        let belongsOnIsland = !panel.mayTakeKeyboard || (model.keepsMicrophoneOn && text.mode != .asking)
         // A running request stays where it is shown already.
-        if !panel.mayTakeKeyboard, mayUseIsland, model.place != .island, let screen, let notch = screen.notch {
+        if belongsOnIsland, mayUseIsland, model.place != .island, let screen, let notch = screen.notch {
             showIsland(on: screen, around: notch)
-        } else if model.place == .nowhere || (model.place == .island && panel.mayTakeKeyboard) {
+        } else if model.place == .nowhere || (model.place == .island && !belongsOnIsland) {
             if let area = screen?.visibleFrame {
                 // Its room is wider than the glass, so that is centred instead.
                 panel.setFrameOrigin(CGPoint(
@@ -271,7 +292,7 @@ final class Bar {
         case .done: time = 1.4
         case .unheard: time = 1.1
         // About how long it takes to read.
-        case .answer, .problem: time = min(max(4, Double(text.line.count) / 14), 28)
+        case .answer, .problem: time = min(max(3, Double(text.line.count) / 18), 15)
         case .asking where !panel.isKeyWindow: time = 0
         default: return
         }

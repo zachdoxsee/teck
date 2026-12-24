@@ -223,6 +223,87 @@ struct TalkSessionTests {
         #expect(world.news.last == .tapped)
     }
 
+    @Test func withoutTheKeyAPauseSendsTheWords() async {
+        let world = World()
+        world.talk.listenWithoutKey()
+        world.listeners[0].tell(.loudness(0.5))
+        world.listeners[0].tell(.text(" ..."))
+        #expect(world.talk.phase == .waiting && world.news.isEmpty)
+        world.listeners[0].tell(.text("Open"))
+        world.listeners[0].tell(.text("Open Notes"))
+        await world.settle()
+        #expect(world.talk.phase == .listening)
+        world.passed = [TalkSession.pause]
+        await world.until { world.talk.phase == .writing }
+        world.listeners[0].answer = .success("Open Notes.")
+        await world.until { world.talk.phase == .idle }
+        #expect(world.news == [.listening, .text("Open"), .text("Open Notes"), .loudness(0), .said("Open Notes.")])
+        #expect(!world.listeners[0].isOn)
+    }
+
+    @Test func theSameWordsAgainAreNoNewWords() async {
+        let world = World()
+        world.talk.listenWithoutKey()
+        world.listeners[0].tell(.text("Open"))
+        world.listeners[0].tell(.text("Open"))
+        #expect(world.news == [.listening, .text("Open")])
+        world.talk.cancel()
+    }
+
+    @Test func aLongSilenceBeginsANewRecording() async {
+        let world = World()
+        world.talk.listenWithoutKey()
+        world.passed = [TalkSession.longestWait]
+        await world.until { world.listeners.count > 1 }
+        world.passed = []
+        #expect(!world.listeners[0].isOn && world.news.isEmpty)
+        world.talk.cancel()
+        #expect(world.listeners.allSatisfy { !$0.isOn })
+    }
+
+    @Test func endlessTalkIsNotSent() {
+        let world = World()
+        world.talk.listenWithoutKey()
+        world.listeners[0].tell(.text(String(repeating: "word ", count: 500)))
+        #expect(world.news.last == .problem(TalkSession.wasEndless))
+        #expect(!world.listeners[0].isOn && world.talk.phase == .idle)
+    }
+
+    @Test func theKeyComesBeforeListeningWithoutIt() async {
+        let world = World()
+        world.talk.listenWithoutKey()
+        world.talk.press(at: 10)
+        world.talk.listenWithoutKey()
+        #expect(!world.listeners[0].isOn && world.listeners.count == 2)
+        world.listeners[0].tell(.text("Late"))
+        world.talk.release(at: 10.1)
+        #expect(world.news == [.pressed, .tapped])
+    }
+
+    @Test func aFailureWithoutTheKeyMayPass() {
+        let world = World()
+        world.talk.listenWithoutKey()
+        world.listeners[0].tell(.failed(Broken()))
+        #expect(world.news == [.lost("There is no microphone.", mayComeBack: true)])
+        #expect(world.talk.phase == .idle)
+    }
+
+    @Test func withoutTheKeyAccessIsAskedForOnce() async {
+        for isAllowed in [true, false] {
+            let world = World()
+            world.access = .undecided
+            world.talk.listenWithoutKey()
+            await world.until { world.asks == 1 }
+            #expect(world.listeners.isEmpty && world.news == [.asking])
+            world.access = isAllowed ? .granted : .refused
+            world.allows = isAllowed
+            await world.until { world.talk.phase != .asking }
+            #expect(world.talk.phase == (isAllowed ? .waiting : .idle))
+            #expect(world.news == (isAllowed ? [.asking] : [.asking, .lost(TalkSession.refused, mayComeBack: false)]))
+            world.talk.cancel()
+        }
+    }
+
     @Test func theEndOfATranscriptCanChange() {
         var transcript = Transcript()
         transcript.add(" Open note", isFinal: false)

@@ -29,6 +29,8 @@ public enum MicrophoneAccess: Sendable { case granted, undecided, refused }
 ///
 /// The microphone goes on with the press, so that the first word is not lost,
 /// although only holding the key means talking.
+///
+/// It can also listen without the key: then a pause ends what the user says.
 @MainActor
 public final class TalkSession {
     public struct Parts {
@@ -47,7 +49,10 @@ public final class TalkSession {
         }
     }
 
-    public enum Phase: Sendable { case idle, pressed, asking, listening, writing }
+    public enum Phase: Sendable { case idle, pressed, asking, listening, writing
+        /// Listening without the key, and there were no words yet.
+        case waiting
+    }
 
     public enum News: Sendable, Equatable {
         /// The key went down. Tecc has to be silent from here on.
@@ -66,6 +71,9 @@ public final class TalkSession {
         case nothing
         /// Nothing is sent. The text is for the user.
         case problem(String)
+        /// It stopped listening without the key before there were any words.
+        /// Trying again helps only if it `mayComeBack`.
+        case lost(String, mayComeBack: Bool)
     }
 
     static let holdTime = Duration.milliseconds(250)
@@ -75,10 +83,19 @@ public final class TalkSession {
     /// the screen was locked: the microphone must not stay on.
     static let longestTalk = Duration.seconds(120)
 
+    /// Without the key: this long without a new word is the end of a request.
+    static let pause = Duration.milliseconds(1500)
+    /// Nobody said anything for so long that the recording begins anew, or its
+    /// sound would pile up all day.
+    static let longestWait = Duration.seconds(300)
+    /// In characters. Without the key, a film would never come to an end.
+    static let longestText = 2000
+
     static let refused = "Tecc may not use the microphone. Turn it on in System Settings, Privacy & Security, "
         + "Microphone. You can still type."
     static let allowed = "Tecc can hear you now. Hold Option-Space again and talk."
     static let tookTooLong = "That did not become text in time. Try again, or type it."
+    static let wasEndless = "That was too long for one request, so nothing was sent."
     static let talkedTooLong = "Tecc stopped listening after two minutes. Try a shorter request."
 
     public private(set) var phase = Phase.idle
@@ -88,6 +105,8 @@ public final class TalkSession {
     private let sleep: @Sendable (Duration) async throws -> Void
     private var listener: (any Listening)?
     private var pressedAt = 0.0
+    private var isWithoutKey = false
+    private var latest = ""
     /// What came before it was clear that the key is held.
     private var early: Heard?
     private var timer: Task<Void, Never>?
@@ -130,6 +149,36 @@ public final class TalkSession {
         if phase == .listening { write(upTo: time) }
     }
 
+    /// Listens until there are words and then a pause, without the key. It is
+    /// for one request, and does nothing while the key is in use.
+    public func listenWithoutKey() {
+        guard phase == .idle else { return }
+        end()
+        let turn = turn
+        switch parts.access() {
+        case .refused: onNews(.lost(Self.refused, mayComeBack: false))
+        case .undecided:
+            phase = .asking
+            onNews(.asking)
+            guard self.turn == turn else { return }
+            Task {
+                let isAllowed = await parts.askAccess()
+                guard self.turn == turn else { return }
+                end()
+                if isAllowed { listenWithoutKey() } else { onNews(.lost(Self.refused, mayComeBack: false)) }
+            }
+        case .granted:
+            (phase, isWithoutKey) = (.waiting, true)
+            let listener = parts.makeListener()
+            self.listener = listener
+            listener.start { [weak self] in self?.heard($0, in: turn) }
+            after(Self.longestWait) {
+                $0.end()
+                $0.listenWithoutKey()
+            }
+        }
+    }
+
     /// For Esc, the stop button, and the Mac going to sleep. Tells nothing.
     public func cancel() { end() }
 
@@ -139,6 +188,7 @@ public final class TalkSession {
         timer?.cancel()
         timer = nil
         early = nil
+        (isWithoutKey, latest) = (false, "")
         listener?.cancel()
         listener = nil
     }
@@ -188,12 +238,28 @@ public final class TalkSession {
         switch (phase, heard) {
         case (.pressed, .loudness): break
         case (.pressed, _): early = heard
+        case (.waiting, .text(let text)) where Transcript.hasWords(text):
+            phase = .listening
+            onNews(.listening)
+            if self.turn == turn { heardWithoutKey(text) }
+        case (.waiting, .failed(let error)):
+            end()
+            onNews(.lost(error.localizedDescription, mayComeBack: true))
+        case (.listening, .text(let text)) where isWithoutKey: heardWithoutKey(text)
         // The end of a recording also ends its sound, which is no failure.
         case (.listening, .failed(let error)): fail(error.localizedDescription)
         case (.listening, .loudness(let level)): onNews(.loudness(level))
         case (.listening, .text(let text)), (.writing, .text(let text)): onNews(.text(text))
         default: break
         }
+    }
+
+    private func heardWithoutKey(_ text: String) {
+        guard text != latest else { return }
+        latest = text
+        guard text.count <= Self.longestText else { return fail(Self.wasEndless) }
+        after(Self.pause) { $0.write(upTo: ProcessInfo.processInfo.systemUptime) }
+        onNews(.text(text))
     }
 
     private func write(upTo time: TimeInterval) {

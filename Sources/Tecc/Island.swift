@@ -18,7 +18,7 @@ struct IslandView: View {
         guard isShown else { return false }
         switch model.phase {
         case .answer, .problem, .unheard, .paused, .listening: return true
-        case .working, .givingWay: return model.isUnderMouse
+        case .working, .givingWay, .ready: return model.isUnderMouse
         case .asking, .done: return false
         }
     }
@@ -35,6 +35,14 @@ struct IslandView: View {
                         .frame(width: 20)
                         .help("Tecc can see your screen")
                         .accessibilityLabel("Sharing the screen")
+                        .transition(.blurReplace)
+                } else if model.phase == .ready, !isOpen {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .frame(width: 20)
+                        .help("The microphone is on")
+                        .accessibilityHidden(true)
                         .transition(.blurReplace)
                 } else {
                     Color.clear.frame(width: 20)
@@ -62,7 +70,9 @@ struct IslandView: View {
                 .accessibilityElement()
                 .accessibilityLabel("Tecc")
                 .accessibilityValue(model.words)
-                .accessibilityAction(named: "Stop") { model.onStop() }
+                .accessibilityAction(named: model.phase == .ready ? "Turn the microphone off" : "Stop") {
+                    if model.phase == .ready { model.onMicrophone() } else { model.onStop() }
+                }
                 .accessibilityHidden(isOpen || !isShown)
         }
         .shadow(color: .black.opacity(isOpen ? 0.35 : 0), radius: 18, y: 8)
@@ -91,20 +101,26 @@ struct IslandView: View {
         }
     }
 
+    /// Something to read, which the user can have read already.
+    private var canClose: Bool { [.answer, .problem].contains(model.phase) }
+
     private var details: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: canClose ? .top : .center, spacing: 8) {
             // Plain text, whatever is in it.
             Text(verbatim: model.words)
                 .font(.system(size: 14, weight: .medium))
                 .lineSpacing(2)
-                .lineLimit([.answer, .problem].contains(model.phase) ? 8 : 2)
+                .lineLimit(canClose ? 8 : 2)
                 .foregroundStyle(.white.opacity(0.92))
                 .contentTransition(.interpolate)
+                .padding(.top, canClose ? 6 : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if [.working, .givingWay, .paused].contains(model.phase) {
                 if model.phase == .paused { RoundButton("play.fill", "Continue", action: model.onContinue) }
                 RoundButton("stop.fill", "Stop", action: model.onStop)
             }
+            if canClose { RoundButton("xmark", "Close", action: model.onClose) }
+            if model.phase == .ready { MicrophoneButton(model: model) }
         }
     }
 }

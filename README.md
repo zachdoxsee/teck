@@ -2,7 +2,7 @@
 
 A native Mac app that carries out what you type or say, by working your Mac through an AI model.
 
-This is early work. Its window shows which macOS access is missing, lets you choose the AI model, and stores your API key in the login keychain. Press Option-Space in any app and type a request, or hold it and say it.
+This is early work. Its window shows which macOS access is missing, lets you choose the AI model, and stores your API key in the login keychain. Press Option-Space in any app and type a request, or hold it and say it. The microphone button in the bar keeps the microphone on: then you just talk, and Tecc begins when you pause. Everything it hears counts as a request, also from other people or a film. It does not listen while it works or speaks, nor while the Mac is locked or asleep, and a small microphone next to the camera shows that it is on.
 
 Tecc works with Claude, which is the default, and with Gemini. Each needs an API key of its own, and an account with credit.
 
